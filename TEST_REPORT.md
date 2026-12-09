@@ -1,3 +1,9 @@
+# 2026-12-09 集成审核验证范围
+
+本轮远程检查七个 PR 的文件清单、依赖链、既有测试报告及 #11 实际改动；恢复 #10 标定一致性实现，新增/修订启动回归与构建时 smoke test。连接器不能提供完整本地私有 checkout 和 Windows 执行环境。本轮没有重新运行全量 pytest/unittest，也没有构建 EXE，以下 369 项/74 子测试等是 Task006 历史报告，不是本轮结果。
+
+建议运行 `python -m pytest -q`、`python -m unittest discover -s tests -q`；将来执行 `BUILD_LOCAL_EXE.bat` 时自动调用 `StereoPose.exe --package-smoke-test` 进行无相机导入、模型加载、CPU 推理。真实摄像头/Windows GUI/GPU/绝对精度待验收。
+
 # Task006 验证报告 · 2026-11-10
 
 基线为 PR #8 的 `d7bf68fcf5889bec660234abb43369701b510a30`，文件树校验为 `895759aad542ff8d40014dfb67924d2862451783`。Linux，Python 3.12.14，OpenCV Contrib 4.13.0，NumPy 2.3.5。所有观测为合成数据。

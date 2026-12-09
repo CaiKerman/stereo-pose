@@ -1,3 +1,8 @@
+# 集成状态（2026-12-09）
+
+所有者授权审核及合并既有依赖链 #2 → #3 → #6 → #7 → #8 → #10 → #11。保留源码 RUN_ME.bat 与 BUILD_LOCAL_EXE.bat 两个入口，不执行实际 Windows 封包。
+本轮修正封包分支引入的测量一致性回归，保留旧标定不可用时启动并重新标定的路径。真实双摄毫米精度、Windows GUI 与独立 EXE 验收仍待完成。以下为历史任务记录，其中旧的禁止合并条款已由本次所有者指令覆盖。
+
 # Task006 — 双目投影模型与边缘精度对照
 
 - 实施 [Issue #9](https://github.com/CaiKerman/stereo-pose/issues/9)。说明见 `docs/instructions/006_PROJECTION_MODEL_EXPERIMENT.md`。

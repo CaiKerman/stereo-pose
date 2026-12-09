@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from zipfile import BadZipFile
 from contextlib import ExitStack
 import time
 from pathlib import Path
@@ -328,13 +329,15 @@ def _run(args, cfg, resources):
     triangulator = None
     try:
         explicit = s.get("explicit_file") if s.get("load") == "explicit" else None
+        if s.get("load") == "explicit" and not explicit:
+            raise ValueError("No explicit calibration selected; select an NPZ or recalibrate.")
         calib_path = newest_calibration(s["calibration_dir"], explicit)
         if s.get("load") == "explicit" and s.get("active_sha256") and file_sha256(calib_path) != s["active_sha256"]:
             raise ValueError("selected calibration SHA-256 mismatch; reselect known artifact, no fallback")
         validate_stereo_bundle(read_bundle(calib_path))
         triangulator = StereoTriangulator(calib_path)
         active_artifact_sha = file_sha256(calib_path)
-    except (FileNotFoundError, ValueError, OSError) as e:
+    except (FileNotFoundError, ValueError, OSError, KeyError, TypeError, BadZipFile, EOFError) as e:
         calib_path = None
         triangulator = None
         active_artifact_sha = None
