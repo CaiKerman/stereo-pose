@@ -1,4 +1,60 @@
+# 集成状态（2026-12-09）
+
+所有者授权审核及合并既有依赖链 #2 → #3 → #6 → #7 → #8 → #10 → #11。保留源码 RUN_ME.bat 与 BUILD_LOCAL_EXE.bat 两个入口，不执行实际 Windows 封包。
+本轮修正封包分支引入的测量一致性回归，保留旧标定不可用时启动并重新标定的路径。真实双摄毫米精度、Windows GUI 与独立 EXE 验收仍待完成。以下为历史任务记录，其中旧的禁止合并条款已由本次所有者指令覆盖。
+
+# Task006 — 双目投影模型与边缘精度对照
+
+- 实施 [Issue #9](https://github.com/CaiKerman/stereo-pose/issues/9)。说明见 `docs/instructions/006_PROJECTION_MODEL_EXPERIMENT.md`。
+- 独立分支 `feat/006-stereo-projection-audit`，基于 PR #8 的 `d7bf68fcf5889bec660234abb43369701b510a30`，PR 目标为 `feat/005-responsive-desktop-ui`。
+- 软件功能和合成测试见 TEST_REPORT.md。Windows / Action 4 的实机原因与绝对毫米精度待验证。
+
+Task005 follow-up 2026-11-03: W frozen world-setup viewer zoom/crop made codes invisible although detection used raw images. Replaced the W display remap with original unrectified frozen frames, retained full FOV and raw ArUco overlays, reverse-projected the fitted axis overlay through R1/K1/D1 to raw left image. 3D math untouched, tests committed; owner hardware acceptance pending. Continue current PR #8 without merge/retarget.
+
+Correspondence fix follow-up: if at least 12 independently trusted stereo pairs remain, omit ambiguous extra captures with recorded indices and continue; otherwise fail safely. Existing min=12, target=24 (recommendation only) unchanged.
+
+Task005 owner-directed 2026-11-03 numerical repair on same PR #8: reconcile independent left/right checkerboard corner index order before C→R stereoCalibrate, using geometry-only direct/180 candidates, without assuming matching cameras or requiring 24 samples. Add diagnostics and reject unsafe/ambiguous correspondence and catastrophic (>25px mean) final epipolar outcomes before NPZ publishing. Synthetic tests committed; full checkout suite and physical camera validation outstanding. This owner instruction supersedes historical UI-only protected math restrictions for this specific repair. Do not merge, retarget, or change other PR topology.
+
+Task005 2026-11-03: owner requires manual NPZ load and save controls. Existing PR #8 now includes main UI L (pick/validate/activate existing stereo+world NPZ) and K (Save As exact full NPZ without changing active selection), current NPZ visibility, explicit overwrite protection, SHA-256 verified atomic export, and regression tests. Full checkout tests and actual Windows hardware acceptance remain OPEN. No merge.
+
+Task005 owner acceptance update 2026-11-03: owner still cannot save W coordinate frame; four ArUco IDs recognized in 2D, first ID0 corner0 fails stereo quality (cause formerly opaque), and the W preview pane is collapsed. Same PR #8 now adds per-corner numeric error/limit reporting, accurate "2D identified" labels, deferred W splitter initialization, and regression tests. Geometry/limits untouched. Owner Windows validation and full test run OPEN.
+
+Task005 acceptance update 2026-11-03: Owner screenshot exposes preview pane collapsed to ~1 pixel on Windows Tk. Same existing PR #8 now includes nonzero preview requested height and first-frame deferred splitter initialization, plus native GUI smoke coverage for collapsed sash. Windows hardware approval remains OPEN. Do not merge.
+
+Task005 UI hardware follow-up (2026-11-03): blank Windows Tk camera preview reported; OpenCV compatibility view works. Presentation-only fix pushed to the same `feat/005-responsive-desktop-ui` branch and PR #8, with pixel-level tests. Full repo tests and owner Windows acceptance remain open; do not merge or change PR topology.
+
+Task005 delivery: PR #8 https://github.com/CaiKerman/stereo-pose/pull/8
+Tested implementation commit: `5bcc3135f2ebe93bf5785fef90a4ca3b0c98f738`; following completion commit changes documentation only.
+
 # CURRENT_TASK
+
+## Task005 — responsive desktop/operator interface
+
+- Owner authorized new branch on 2026-10-14 09:39 Asia/Shanghai.
+- Branch: `feat/005-responsive-desktop-ui`, parent Task004 `b093e2d327b358c4571f5358d7e797930399774d`.
+- New PR base: `fix/004-calibration-auto-capture`; existing PR #2/#3/#6/#7 unchanged/unmerged.
+- Status: SOFTWARE UI COMPLETE; full 331-method/60-subtest regression and 30 native GUI executions passed. Instruction: `docs/instructions/005_RESPONSIVE_DESKTOP_UI.md`.
+- Scope is UI/input adapters; protect verified math, detection, capture policy, NPZ/CSV and protocols.
+- No merge/main edits/retarget/rebase/force-push/deletion authorized.
+
+## Previous Task004 delivery (history)
+
+# CURRENT_TASK
+
+## Task004 P0 — automatic checkerboard capture repair
+
+- Latest owner instruction: 2026-10-13 09:42 Asia/Shanghai, implement/fix/tests/submit the static-board WAITING FOR STILLNESS failure autonomously.
+- Branch: `fix/004-calibration-auto-capture`; base `feat/003b-default-camera-midpoint` at `082ba5e41e9f3dae47e4d2bfc787a4877523868b`.
+- PR: https://github.com/CaiKerman/stereo-pose/pull/7 . Existing #2/#3/#6 unchanged/unmerged; no merge/retarget/rebase/force-push/deletion.
+- Tested implementation: `b2922dbaa3ffe4cfdaa593a28f15737a9318adb4`; following completion commit contains documentation only.
+- Status: SOFTWARE REPAIR COMPLETE / FULL REGRESSION PASSED: 312 methods + 48 subtests, unittest 312 OK; physical hardware acceptance pending.
+- Instruction/root analysis: `docs/instructions/004_CALIBRATION_AUTO_CAPTURE.md`; tests and limits in TEST_REPORT.md, operator guide README_先看我.txt.
+- Confirmed sufficient code defect: >=3 observations in .30s never satisfied at 5/2Hz; reproduced without hardware. Owner actual detection cadence and Stereo RMS=3.2548 cause not confirmed.
+- Scope: timestamped stable evidence, adaptive loss, coherent motion/order handling, unique pose + interval/diversity state, cached SPACE force/duplicate warnings, diagnostic panel, write truth, synthetic solver/NPZ regression. Original numeric gates and protected math modules preserved.
+- Config: old configs merge new stable_loss_grace_s=1.25. Keep .30s / 3 / 5px / .7s / .12; explicitly disabled AUTO remains disabled. No default-config replacement or dependency install required.
+- Owner short test: RUN_ME -> C -> full board in both views, AUTO ON -> hold 2–3s (count+1) -> keep fixed (no repeat) -> visibly move/tilt and hold (count+1). C returns without replacing current NPZ; no R needed for this short test.
+
+## Previous Task003B delivery (history)
 
 ## Task003B — default camera midpoint coordinates
 
