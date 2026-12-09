@@ -1,6 +1,7 @@
 """Independent optical rigs and a local single-capture comparison."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, mock
 
 import cv2
@@ -58,6 +59,20 @@ def raw_pair(model, xyz):
 
 
 class TestProjectionExperiment(TestCase):
+    def test_iterative_undistortion_without_the_opencv4_alias(self):
+        camera = RawCamera('pinhole', K1, D['pinhole'])
+        pixels = project_points('pinhole', POINTS, K1, D['pinhole'])
+        iterative = mock.Mock(wraps=getattr(cv2, 'undistortPointsIter', cv2.undistortPoints))
+        cv2_without_alias = SimpleNamespace(
+            TERM_CRITERIA_COUNT=cv2.TERM_CRITERIA_COUNT,
+            TERM_CRITERIA_EPS=cv2.TERM_CRITERIA_EPS,
+            undistortPoints=iterative,
+        )
+        with mock.patch('stereo_pose.geometry.projection.cv2', cv2_without_alias):
+            rays = camera._iterate(pixels.reshape(-1, 1, 2))
+        np.testing.assert_allclose(rays, POINTS[:, :2] / POINTS[:, 2:], atol=1e-9, rtol=0)
+        self.assertEqual(iterative.call_args.kwargs['criteria'][1:], (60, 1e-9))
+
     def test_fit_and_reconstruct_each_model_with_different_intrinsics_and_toe_in(self):
         for model in D:
             with self.subTest(model=model):

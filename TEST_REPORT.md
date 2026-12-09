@@ -1,5 +1,18 @@
 # Task007 · 单设备双目验证
 
+## OpenCV 5.1 标定兼容修复
+
+Linux，Python 3.12.16，NumPy 2.3.5。OpenCV 5.1.0 在原提交 `d707573` 的 `TestCalibrationSolveRegression.test_existing_solver_complete_NPZ_and_reload_on_synthetic_rig` 中复现了 `undistortPointsIter` 缺失。
+
+| 环境与命令 | 结果 |
+| --- | --- |
+| OpenCV 5.1.0，`PYTHONPATH=src python -m unittest discover -s tests -t .` | 378 通过 |
+| OpenCV 4.13.0 和 5.1.0，`PYTHONPATH=src python -m unittest tests.unit.test_projection_experiment.TestProjectionExperiment.test_iterative_undistortion_without_the_opencv4_alias tests.unit.test_projection_experiment.TestProjectionExperiment.test_fit_and_reconstruct_each_model_with_different_intrinsics_and_toe_in tests.unit.test_calibration_capture_policy.TestCalibrationSolveRegression.test_existing_solver_complete_NPZ_and_reload_on_synthetic_rig` | 每个版本 3 项通过 |
+
+覆盖兼容入口、同一组迭代精度、双目求解和标定文件重新加载。Windows 上用已保存的棋盘观测重算待实机验证。
+
+## 单设备双目首轮验证
+
 Linux，Python 3.12.16，OpenCV Contrib 4.13.0，NumPy 2.3.5。摄像头与窗口使用模拟输入，拆分、预览绘制、标定兼容性和三维计算使用项目实现。
 
 | 命令 | 结果 |
