@@ -2,6 +2,21 @@
 
 Artifact policy, metadata, and loading behavior.
 
+## Current desktop data locations
+
+- Solving produces cached candidates under `runtime/cache/calibrations`.
+  Calibration captures and observations use `runtime/cache/sessions`.
+- K saves the selected candidate in calibration mode or the active archive in
+  tracking mode. P quickly saves the active archive. Each saved archive belongs
+  to a date-and-name folder in `用户数据/标定`; its NPZ contains the complete
+  stereo configuration and any existing world transform. Available reports
+  and observations are copied with it. E in calibration mode saves the
+  observation data separately for O to reopen.
+- Loading a prior archive still accepts both old and new NPZ paths. Generated
+  cache entries expire after seven days by default. Saved folders remain
+  outside the cache lifecycle. The historical directories described below are
+  still supported as legacy inputs.
+
 ## Task004 capture policy
 
 Static evidence requires >=3 valid stereo grid observations and >=.30s observed

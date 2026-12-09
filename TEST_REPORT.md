@@ -1,3 +1,19 @@
+# Task007 · 实时预览、对焦和目录验证
+
+Linux，Python 3.12.16，OpenCV 5.1.0。使用无物理相机的可重复场景。
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m unittest discover -q` | 386 项通过 |
+| `DISPLAY=127.0.0.1:98 PYTHONPATH=src:. python tools/smoke_desktop_ui.py`，Tk 与 Xorg 虚拟屏幕 | 17 项通过 |
+| `git diff --check` | 无格式错误 |
+
+新增验证涵盖慢推理时连续取新双目帧和刷新预览、静态取点的异常值和目标切换、清晰与失焦图像的峰值对焦、旧版档案导入和缓存回收、长状态消息出现前后的预览位置与尺寸。既有测试覆盖单设备与双设备输入、标定恢复和手动录制。
+
+修改前的 OpenCV 4.13.0 基线在极端鱼眼合成测试遇到 `CALIB_CHECK_COND`，当时 377 项通过、1 项失败。OpenCV 5.1.0 基线 378 项通过。
+
+Windows 实体模组的采集率、预览帧龄、调焦观感和毫米精度需要实机测量。
+
 # Task007 · 单设备双目验证
 
 ## OpenCV 5.1 标定兼容修复

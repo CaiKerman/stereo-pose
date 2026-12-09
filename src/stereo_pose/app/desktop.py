@@ -9,6 +9,8 @@ from __future__ import annotations
 import base64
 import os
 import sys
+import subprocess
+import time
 from pathlib import Path
 from collections import deque
 
@@ -21,7 +23,8 @@ HELP = '''日常使用
 1. 选择同一对物理摄像头，保持安装位置不变。
 2. 已有有效双目标定时，可直接读取坐标。
 3. 「坐标与原点」设置你自己的零点和轴向。
-4. 「开始录制」按需记录坐标；再次点击停止。
+4. T 开始或停止录制，E 将最后一次录制保存到用户数据。
+5. K 保存当前标定，I 打开用户数据。N 开关左右画面的峰值对焦。
 
 双目标定
 完整棋盘必须同时出现在左右画面中。每换一个明显不同的姿态，保持静止，程序自动采样。
@@ -40,7 +43,8 @@ HELP = '''日常使用
 坐标表和诊断区都可滚动。只有「有效」坐标可当测量值；候选和缺失显示 —。
 旧快捷键全部保留：C 标定，W 坐标，T 录制，F 平滑，M 详情，S 快照，P 保留标定，
 D 终端诊断，V 棋盘检查，G 清理，Q / Esc 退出。
-B 记录设备设置，O 打开棋盘数据，H 切换预览。标定内 SPACE 采样，R 求解，A 启用，X 丢弃。
+B 记录设备设置，O 打开棋盘数据，H 切换矫正预览，Y 切换实时画面与识别叠加。
+U 使用静态取点的 1 秒中位数。标定内 SPACE 采样，R 求解，A 启用，E 保存观测，X 丢弃。
 双眼中点是检测眼点的中点，不是注视点；显示一位小数不等于毫米级准确度。
 '''
 
@@ -145,6 +149,34 @@ def encode_tk_png(frame):
     return base64.b64encode(encoded.tobytes())
 
 
+def focus_peaking(image):
+    """Highlight fine high-contrast edges on a display copy for manual focus."""
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+    gray = cv2.GaussianBlur(gray, (3, 3), 0)
+    high_frequency = cv2.Laplacian(gray, cv2.CV_16S, ksize=3)
+    edges = cv2.convertScaleAbs(high_frequency) >= 54
+    preview = image.copy()
+    preview[edges] = (0, 175, 255)
+    return preview
+
+
+def ellipsize(text, width, measure):
+    if width <= 0:
+        return ""
+    if measure(text) <= width:
+        return text
+    if measure("…") > width:
+        return ""
+    low, high = 0, len(text)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if measure(text[:middle] + "…") <= width:
+            low = middle
+        else:
+            high = middle - 1
+    return text[:low].rstrip() + "…"
+
+
 class ImagePair:
     """Aspect-preserving live/frozen pair; only display copies are resized."""
     def __init__(self, parent, tk, ttk):
@@ -153,6 +185,7 @@ class ImagePair:
         # Windows Tk, even though the image renderer receives live frames.
         self.frame = ttk.Frame(parent, height=180)
         self.images = None
+        self.peaking = False
         self.photos = [None, None]
         self.rendered_bounds = [None, None]
         self.cells = []
@@ -193,6 +226,8 @@ class ImagePair:
             return
         size = fit_size((image.shape[1], image.shape[0]), bounds)
         scaled = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
+        if self.peaking:
+            scaled = focus_peaking(scaled)
         photo = self.tk.PhotoImage(master=label, data=encode_tk_png(scaled), format='png')
         label.configure(image=photo)
         self.photos[index] = photo  # Tk needs a live Python reference.
@@ -224,6 +259,7 @@ def set_text(widget, value):
 
 class DesktopDisplay:
     native = True
+    realtime_preview = True
     def __init__(self):
         import tkinter as tk
         from tkinter import ttk
@@ -240,6 +276,9 @@ class DesktopDisplay:
         self.root.protocol('WM_DELETE_WINDOW',self._request_close)
         self.pending = PendingAction()
         self.notice = ''
+        self._preview_index = None
+        self.preview_age_ms = None
+        self._status_summary = ''
         self.mode = None
         self._preview_split_initialized = False
         self.button_signature = None
@@ -310,10 +349,19 @@ class DesktopDisplay:
         details,self.detail_text=scroll_text(self.tabs,tk,ttk)
         help_frame,self.help_text=scroll_text(self.tabs,tk,ttk);set_text(self.help_text,HELP)
         self.tabs.add(table,text='实时坐标');self.tabs.add(details,text='详细诊断');self.tabs.add(help_frame,text='使用帮助')
-        self.bottom=ttk.Frame(self.root,padding=(16,8));self.bottom.grid(row=4,column=0,sticky='ew')
-        self.bottom.columnconfigure(0,weight=1)
-        self.status=ttk.Label(self.bottom,wraplength=900,justify='left');self.status.grid(row=0,column=0,sticky='ew')
-        self.progress=ttk.Progressbar(self.bottom,maximum=100,length=140);self.progress.grid(row=0,column=1,padx=(8,0))
+        from tkinter import font
+        self.status_font = font.nametofont('TkDefaultFont', root=self.root)
+        bottom_height = self.status_font.metrics('linespace') + round(16 * self.scale)
+        self.bottom = ttk.Frame(self.root, height=bottom_height, padding=(16, 0))
+        self.bottom.grid(row=4, column=0, sticky='ew')
+        self.bottom.grid_propagate(False)
+        self.bottom.columnconfigure(0, weight=1)
+        self.bottom.rowconfigure(0, weight=1)
+        self.status = ttk.Label(self.bottom, font=self.status_font, anchor='w')
+        self.status.grid(row=0, column=0, sticky='nsew')
+        self.status.bind('<Configure>', self._refresh_status)
+        self.progress = ttk.Progressbar(self.bottom, maximum=100, length=140)
+        self.progress.grid(row=0, column=1, padx=(8, 0))
         self.menu=tk.Menu(self.root);self.advanced=tk.Menu(self.menu,tearoff=False)
         self.menu.add_cascade(label='高级工具',menu=self.advanced)
         self.menu.add_command(label='使用帮助',command=lambda:self.tabs.select(2))
@@ -347,7 +395,7 @@ class DesktopDisplay:
 
     def _wrap_info(self,event=None):
         width=max(200,self.root.winfo_width()-40)
-        self.info.configure(wraplength=width);self.status.configure(wraplength=max(150,width-160))
+        self.info.configure(wraplength=width)
         self.frame_label.configure(wraplength=width)
 
     def _wrap_buttons(self,event=None):
@@ -367,7 +415,7 @@ class DesktopDisplay:
         if event.keysym=='Escape':key=27
         elif event.char and len(event.char)==1:key=ord(event.char.lower())
         else:return
-        if key in map(ord,'clkwtfmgpdvsqrxabjoh') or key in (27,ord(' ')):
+        if key in map(ord,'clkwtfmgpdvsqrxabjohenuyi') or key in (27,ord(' ')):
             self.pending.offer(key,keyboard=True)
             return 'break'
 
@@ -417,22 +465,70 @@ class DesktopDisplay:
             self.projection_bar.grid()
         self.title.configure(text=view['title']);self.summary.configure(text=view['summary'])
         self.info.configure(text=view['hint']);self.frame_label.configure(text=view['frame'])
-        self.status.configure(text='\n'.join(x for x in [view['record_status'],self.notice,view.get('notice',''),view['warnings']] if x))
-        if view['progress'] is None:self.progress.grid_remove()
-        else:self.progress.grid();self.progress.configure(value=view['progress'])
-        set_text(self.detail_text,view['details'])
+        notices = [text for text in (self.notice, view.get('notice', ''), view['warnings']) if text]
+        record_status = view['record_status']
+        short_status = record_status.split(' | ', 1)[0]
+        self._status_summary = {'REC ON': '正在录制', 'REC OFF': '未录制'}.get(short_status, short_status)
+        if notices:
+            self._status_summary += '  ·  ' + ' '.join(notices[0].splitlines()[0].split())
+        if view['progress'] is None:
+            self.progress.grid_remove()
+        else:
+            self.progress.grid()
+            self.progress.configure(value=view['progress'])
+        self._refresh_status()
+        set_text(self.detail_text, '\n'.join([record_status, *notices, view['details']]))
         cells=view['rows']
         children=self.tree.get_children()
         while len(children)<len(cells):
             self.tree.insert('','end');children=self.tree.get_children()
         for item,values in zip(children,cells):self.tree.item(item,values=values,tags=('ok' if values[4]=='有效' else 'bad',))
         for item in children[len(cells):]:self.tree.delete(item)
-        self.pair.render(pair)
+        if pair is not None:
+            self.pair.render(pair)
         try:
             self.root.update()
             self._initialize_preview_split()
         except self.tk.TclError:self.closed=True
         return ord('q') if self.closed else self.pending.take()
+
+    def _refresh_status(self, event=None):
+        width = self.status.winfo_width()
+        self.status.configure(text=ellipsize(self._status_summary, width, self.status_font.measure))
+
+    def pump_preview(self, packet, *, draw=True, transform=None):
+        """Run Tk on its owning thread while capture and measurement work independently."""
+        if self.closed:
+            return
+        try:
+            if draw and packet is not None and packet.index != self._preview_index:
+                images = (packet.left, packet.right)
+                self.pair.render(transform(images) if transform else images)
+                self._preview_index = packet.index
+                stamp = packet.timing.get("host_midpoint_perf_ns")
+                self.preview_age_ms = None if stamp is None else max(0, (time.perf_counter_ns()-stamp)/1e6)
+            self.root.update()
+            self._initialize_preview_split()
+        except self.tk.TclError:
+            self.closed = True
+
+    def toggle_focus(self):
+        self.pair.peaking = not self.pair.peaking
+        self._preview_index = None
+        return self.pair.peaking
+
+    def choose_archive_name(self, title, initial):
+        from tkinter import simpledialog
+        return simpledialog.askstring(title, '名称（子文件夹会自动加上日期与时间）',
+                                      initialvalue=initial, parent=self.root)
+
+    def open_user_folder(self, path):
+        path = Path(path)
+        path.mkdir(parents=True, exist_ok=True)
+        if os.name == 'nt':
+            os.startfile(path)
+        else:
+            subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(path)])
 
     def projection_options(self):
         return (self.model_options[self.model_box.current()], self.framing_box.current(),
@@ -441,7 +537,7 @@ class DesktopDisplay:
     def choose_observation_file(self, initialdir):
         from tkinter import filedialog
         return filedialog.askopenfilename(parent=self.root, initialdir=str(initialdir),
-            title='选择已采集的 observations.npz', filetypes=[('棋盘观测数据', 'observations.npz')])
+            title='选择已采集的 observations.npz', filetypes=[('棋盘观测数据', '*.npz')])
 
     def edit_camera_settings(self, modes):
         from stereo_pose.calibration.camera_settings import MANUAL_FIELDS

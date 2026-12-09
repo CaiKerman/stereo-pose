@@ -6,6 +6,7 @@ Ported faithfully from ``reference/v1_2/stereo_pose/filtering.py``.
 from __future__ import annotations
 
 import math
+from collections import deque
 
 import numpy as np
 
@@ -58,7 +59,7 @@ class OneEuroVectorFilter:
 
 
 class JointSmoother:
-    """Per-joint One Euro smoothing with gap-based reset."""
+    """Motion-adaptive smoothing and an optional causal median for static measurements."""
 
     def __init__(self, enabled=True, min_cutoff=1.2, beta=0.015, d_cutoff=1.0, reset_after_s=0.6):
         self.enabled = bool(enabled)
@@ -68,21 +69,34 @@ class JointSmoother:
         self.reset_after_s = float(reset_after_s)
         self.filters = {}
         self.last_seen = {}
+        self.static = False
+        self.history = {}
 
     def set_enabled(self, enabled):
         self.enabled = bool(enabled)
 
     def toggle(self):
         self.enabled = not self.enabled
+        if not self.enabled:
+            self.static = False
         return self.enabled
+
+    def toggle_static(self):
+        self.static = not self.static
+        if self.static:
+            self.enabled = True
+        self.reset()
+        return self.static
 
     def reset(self, joint=None):
         if joint is None:
             self.filters.clear()
             self.last_seen.clear()
+            self.history.clear()
             return
         self.filters.pop(joint, None)
         self.last_seen.pop(joint, None)
+        self.history.pop(joint, None)
 
     def update(self, joint, xyz, t_s):
         xyz = np.asarray(xyz, dtype=float)
@@ -93,6 +107,23 @@ class JointSmoother:
         last = self.last_seen.get(joint)
         if last is not None and (t_s - last) > self.reset_after_s:
             self.reset(joint)
+
+        if self.static:
+            history = self.history.setdefault(joint, deque())
+            while history and t_s - history[0][0] > 1.0:
+                history.popleft()
+            # Two consistent observations confirm a large repositioning.
+            if len(history) >= 2:
+                previous_t, previous = history[-1]
+                reference = np.median([sample for _, sample in list(history)[:-1]], axis=0)
+                if (np.linalg.norm(xyz - reference) > 120.0 and
+                        np.linalg.norm(previous - reference) > 120.0 and
+                        np.linalg.norm(xyz - previous) < 60.0):
+                    history.clear()
+                    history.append((previous_t, previous))
+            history.append((t_s, xyz.copy()))
+            self.last_seen[joint] = float(t_s)
+            return np.median([sample for _, sample in history], axis=0)
 
         f = self.filters.get(joint)
         if f is None:

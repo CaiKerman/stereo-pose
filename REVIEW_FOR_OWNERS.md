@@ -1,3 +1,7 @@
+# Task007 · 实时预览和保存流程审核
+
+[审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12) 覆盖连续双目采集、固定底栏、静态取点、峰值对焦与数据目录。Windows 实物验收看界面显示的采集率、测量更新率及预览帧龄，分别拧动左右对焦环。缓存过期时间使用现有设置，默认 7 天。
+
 # Task007 · Windows 实机审核
 
 [审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12) · 已验证的实现提交 `6d06239e12e736a969913222bc49e29865c105a0`。

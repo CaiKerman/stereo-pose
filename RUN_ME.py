@@ -100,6 +100,9 @@ def main() -> None:
         from stereo_pose.config import load_config
 
         cfg = load_config(cfg_path)
+        from stereo_pose.persistence.workspace import ArtifactWorkspace
+        workspace = ArtifactWorkspace(cfg, cfg_path)
+        workspace.configure(cfg)
         model = Path(cfg['pose']['model'])
         if not model.is_absolute():
             model = ROOT / model
@@ -142,6 +145,7 @@ def main() -> None:
                 print("[setup] run RUN_ME again to pick your LEFT/RIGHT cameras.")
                 raise SystemExit(1)
             cfg = load_config(cfg_path)  # reload: the confirmed choice was persisted
+            workspace.configure(cfg)
             print(f"[setup] cameras confirmed: {choice.description}")
 
         try:
@@ -156,7 +160,8 @@ def main() -> None:
         print("C=calibration  AUTO waits for STABLE  SPACE=manual capture")
         print("R=solve  X=discard  P=pin/save  F=filter on/off")
         print("D=per-joint diagnostics  V=validate board  G=cleanup  Q/ESC=quit")
-        print("W=world/zero setup  T=manual CSV start/stop (default OFF, 5 Hz export)")
+        print("W=world/zero  T=temporary CSV start/stop (5 Hz)  E=save recording")
+        print("K=save calibration  I=user data  N=focus peaking  U=static measurement")
         print("=" * 72 + "\n")
 
         from stereo_pose.app.runner import main as run_main

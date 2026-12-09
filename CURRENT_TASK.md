@@ -1,3 +1,9 @@
+# Task007 · 实时测量、峰值对焦与数据目录续作
+
+- 继续单设备双目的现行分支 `feat/007-single-device-stereo` 和 [审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12)，审核目标 `main`。
+- 交付最新帧预览、静态坐标平滑、固定状态栏、左右峰值对焦和操作员档案。保护三角测量、棋盘格求解及世界坐标约定。
+- 按需保存的用户数据和时效缓存遵循 README_先看我.txt。实机测试使用原 Windows 启动脚本。
+
 # Task007 · 单设备左右并排双目输入（2026-12-09）
 
 - 分支 `feat/007-single-device-stereo`，审核目标 `main`，基线 `2e1b796`。

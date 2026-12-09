@@ -84,7 +84,8 @@ def coordinate_label(registration):
 
 
 def tracking_view(rows, registration, *, calibrated, recording, record_status, smoothing,
-                  cameras, fps, details=(), warnings=(), notice='', calibration_file=None, model=None):
+                  cameras, fps, details=(), warnings=(), notice='', calibration_file=None, model=None,
+                  focus=False, static=False, annotated=False, recording_ready=False, validation_ready=False):
     hint = ('已加载双目标定。可直接读取坐标；需要改变原点或轴向时，点击「坐标与原点」。'
             if calibrated else '尚无有效双目标定。可以点击「加载标定 NPZ」选择以前保存的文件，或者重新进行双目标定。')
     meta = {} if registration is None else registration.get('metadata', {})
@@ -92,21 +93,37 @@ def tracking_view(rows, registration, *, calibrated, recording, record_status, s
         hint += ' 默认向上基于相机水平正立安装；严格水平请设置完整坐标系。'
     calibration_label = Path(calibration_file).name if calibration_file else '未加载 NPZ'
     model_label = MODEL_LABELS.get(model, '')
+    if calibration_label == '双目标定.npz':
+        calibration_label = Path(calibration_file).parent.name
+    elif calibration_file and 'cache' in Path(calibration_file).parts:
+        fields = calibration_label.split('_')
+        if len(fields) >= 3 and fields[0] == 'stereo' and len(fields[1]) == 8 and len(fields[2]) == 6:
+            date, clock = fields[1], fields[2]
+            calibration_label = f'缓存 {date[:4]}-{date[4:6]}-{date[6:]} {clock[:2]}:{clock[2:4]}:{clock[4:]}'
     if model_label:
         calibration_label = f'{model_label} · {calibration_label}'
+    mode_text = '静态取点' if static else '实时取值'
+    if focus:
+        mode_text += ' · 峰值对焦'
     return {'mode':'tracking', 'title':'实时测量',
-        'summary':f'左相机 {cameras[0]} / 右相机 {cameras[1]}  ·  {fps}  ·  {"正在录制" if recording else "未录制"}  ·  NPZ：{calibration_label}',
+        'summary':f'左相机 {cameras[0]} / 右相机 {cameras[1]}  ·  {fps}  ·  {mode_text}  ·  NPZ：{calibration_label}',
         'hint':hint, 'frame':coordinate_label(registration), 'rows':readout_cells(rows,registration),
         'details':'\n'.join(([f'当前标定 NPZ：{calibration_file or "未加载"}'] + list(map(str, details)))), 'warnings':'\n'.join(map(str,warnings)),
         'notice':notice, 'record_status':record_status, 'progress':None,
-        'actions':[Action(ord('c'),'双目标定  C'), Action(ord('l'),'加载标定 NPZ  L'), Action(ord('k'),'另存标定 NPZ  K',calibrated), Action(ord('w'),'坐标与原点  W',calibrated),
+        'actions':[Action(ord('c'),'双目标定  C'), Action(ord('l'),'加载标定 NPZ  L'), Action(ord('k'),'保存标定  K',calibrated), Action(ord('w'),'坐标与原点  W',calibrated),
             Action(ord('t'),'停止录制  T' if recording else '开始录制  T',calibrated),
+            Action(ord('e'),'保存录制  E',recording_ready),
             Action(ord('f'),'关闭平滑  F' if smoothing else '开启平滑  F'),
-            Action(ord('m'),'详细信息  M'), Action(ord('q'),'退出')],
-        'extra_actions':[Action(ord('s'),'保存诊断快照  S'), Action(ord('v'),'检查棋盘尺寸  V',calibrated),
+            Action(ord('n'),'峰值对焦  N')],
+        'extra_actions':[Action(ord('m'),'详细信息  M'), Action(ord('q'),'退出  Q'),
+            Action(ord('s'),'保存诊断快照  S'), Action(ord('v'),'检查棋盘尺寸  V',calibrated),
             Action(ord('p'),'保留当前标定副本  P',calibrated),Action(ord('d'),'切换终端诊断  D'),
-            Action(ord('g'),'清理项目临时数据  G'), Action(ord('o'),'打开已有棋盘数据  O'),
+            Action(ord('g'),'清理过期缓存  G'), Action(ord('o'),'打开已有棋盘数据  O'),
             Action(ord('b'),'记录相机输出设置  B'),
+            Action(ord('i'),'打开用户数据  I'),
+            Action(ord('j'),'保存棋盘验证报告  J',validation_ready),
+            Action(ord('u'),'切换到实时取值  U' if static else '切换到静态取点  U'),
+            Action(ord('y'),'切换到实时预览  Y' if annotated else '显示识别叠加  Y'),
             Action(ord('h'),'切换原始 / 矫正预览  H',calibrated)]}
 
 
@@ -129,7 +146,7 @@ CAPTURE_REASONS = {
     'duplicate_observation':'等待新的观测数据。', 'ready':'条件满足，可以采样。'}
 
 
-def calibration_view(calibrator, *, notice='', options=None, active_file=None, active_model=None):
+def calibration_view(calibrator, *, notice='', options=None, active_file=None, active_model=None, focus=False):
     cur = calibrator.current or {}
     def number(key, unit=''):
         value = cur.get(key)
@@ -185,14 +202,16 @@ def calibration_view(calibrator, *, notice='', options=None, active_file=None, a
                Action(ord('r'), '计算所选方案  R' if options is not None else '计算标定  R', ready)]
     if options is not None:
         actions.append(Action(ord('a'), '启用所选标定  A', candidate is not None))
-    actions.extend([Action(ord('c'), '返回测量  C'),
+    actions.extend([Action(ord('c'), '返回测量  C'), Action(ord('n'), '峰值对焦  N'),
                     Action(ord('x'), '丢弃本次采样  X', dataset is None), Action(ord('q'), '退出')])
     return {'mode':'calibration', 'title':'双目标定 · 采集棋盘格',
         'summary':f'已采集 {count} / 目标 {calibrator.target_pairs}  ·  求解至少 {calibrator.min_pairs}  ·  自动采样 {"开启" if calibrator.auto_capture else "关闭"}',
-        'hint':hint, 'frame':'1 放好棋盘 → 2 换姿态并静止 → 3 求解 → 4 启用方案',
+        'hint':hint, 'frame':'1 放好棋盘 → 2 换姿态并静止 → 3 求解 → 4 启用方案' + (' · 峰值对焦已开' if focus else ''),
         'projection_options': options,
         'rows':[], 'details':'\n'.join(details), 'warnings':'', 'notice':notice,
         'record_status':f'左侧识别：{"成功" if cur.get("detected_left") else "未识别"}  /  右侧识别：{"成功" if cur.get("detected_right") else "未识别"}',
         'progress':progress*100,
         'actions':actions, 'extra_actions':([Action(ord('j'),'记录固定棋盘位置  J',bool(cur.get('stable'))),
-            Action(ord('o'),'打开已有棋盘数据  O')] if options is not None else [])}
+            Action(ord('o'),'打开已有棋盘数据  O'),
+            Action(ord('e'),'保存棋盘观测  E',ready),
+            Action(ord('k'),'保存所选标定  K',candidate is not None)] if options is not None else [])}

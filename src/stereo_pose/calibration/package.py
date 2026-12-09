@@ -190,10 +190,8 @@ def atomic_npz(path, bundle):
     finally:temporary.unlink(missing_ok=True)
 
 
-def save_registered(source, registration, calibration_dir, runtime_root):
+def save_registered(source, registration, calibration_dir, runtime_root, *, destination=None):
     """Keep all original stereo arrays/shapes; publish unique saved NPZ atomically."""
-    saved = ensure_managed_location(Path(calibration_dir)/'saved', runtime_root, 'world saved directory')
-    saved.mkdir(parents=True, exist_ok=True)
     b = read_bundle(source)
     if any(np.asarray(a).dtype.hasobject for a in b.values()): raise ValueError('pickle/object calibration is forbidden')
     validate_stereo_bundle(b)
@@ -212,8 +210,10 @@ def save_registered(source, registration, calibration_dir, runtime_root):
     if m.get('mode') != 'zero' and m.get('up_confirmed') is not True: raise ValueError('confirm physically upward +Z before saving')
     b.update(world_R=t.R,world_t_mm=t.t,world_coordinate_name=np.array(name),world_schema_version=np.array('1'),
              world_metadata_json=np.array(json.dumps(m,ensure_ascii=False,allow_nan=False)))
-    final=saved/('world_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')+'_'+uuid.uuid4().hex+'.npz')
-    return atomic_npz(final,b)
+    if destination is None:
+        saved = ensure_managed_location(Path(calibration_dir)/'saved', runtime_root, 'world saved directory')
+        destination = saved / ('world_' + datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S') + '_' + uuid.uuid4().hex + '.npz')
+    return atomic_npz(destination,b)
 
 
 def activate_calibration(config_path, path):
@@ -260,13 +260,17 @@ def restore_moved_calibration(config_path, cfg):
     def anchored(value):
         p = Path(value)
         return p if p.is_absolute() else root / p
+    from stereo_pose.persistence.workspace import ArtifactWorkspace
+    workspace = ArtifactWorkspace(cfg, config_path)
     cal_dir = ensure_managed_location(anchored(stereo['calibration_dir']),
-        anchored(cfg['runtime']['root']), 'calibration relocation search')
-    candidates = sorted(cal_dir.rglob('*.npz'), key=lambda p: (p.name != path.name, str(p)))
+        workspace.runtime, 'calibration relocation search')
+    roots = {cal_dir, workspace.runtime / 'calibrations', workspace.calibrations}
+    candidates = sorted(
+        {entry for directory in roots for entry in directory.rglob('*.npz')
+         if entry.resolve().is_relative_to(directory.resolve())},
+        key=lambda p: (p.name != path.name, str(p)),
+    )
     for candidate in candidates:
-        # Do not follow an archive symlink outside the configured managed root.
-        if not candidate.resolve().is_relative_to(cal_dir):
-            continue
         try:
             matches = candidate.is_file() and file_sha256(candidate) == expected
         except OSError:

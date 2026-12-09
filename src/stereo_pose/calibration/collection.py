@@ -63,6 +63,7 @@ class RuntimeCalibration:
 
         self.active = False
         self.session_dir = None
+        self.work_dir = None
         self.left_dir = None
         self.right_dir = None
         self.samples = []
@@ -119,6 +120,7 @@ class RuntimeCalibration:
     def start(self):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         self.session_dir = self.session_root / f"session_{stamp}_{uuid.uuid4().hex}"
+        self.work_dir = self.session_dir
         self.left_dir = self.session_dir / "left"
         self.right_dir = self.session_dir / "right"
         self.left_dir.mkdir(parents=True, exist_ok=True)
@@ -465,6 +467,11 @@ class RuntimeCalibration:
                 continue
         self.dataset, self.results, self.failures = dataset, results, failures
         self.session_dir = dataset.path.parent
+        if self.session_dir.is_relative_to(self.session_root.resolve()):
+            self.work_dir = self.session_dir
+        else:
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            self.work_dir = self.session_root / f"session_{stamp}_{uuid.uuid4().hex}"
         self.samples = []
         self.fixed_target = None
         self.fixed_target_report = None
@@ -505,11 +512,11 @@ class RuntimeCalibration:
         return result
 
     def _write_report(self, dataset, model, framing, content):
-        report = dataset.path.parent / 'reports' / f'{time.time_ns()}_{model}_{framing}_{uuid.uuid4().hex}.json'
+        report = (self.work_dir or dataset.path.parent) / 'reports' / f'{time.time_ns()}_{model}_{framing}_{uuid.uuid4().hex}.json'
         data = dict(content, camera_model=model, framing=framing, dataset_id=dataset.metadata['dataset_id'],
                     dataset_sha256=file_sha256(dataset.path), created_at_utc=utc_now(),
                     camera=dataset.metadata['camera'], image_size=list(dataset.size),
-                    report_path=str(report))
+                    report_path=str(report), observations_file=str(dataset.path))
         if 'mapping' in data:
             plot = report.with_suffix('.png')
             write_mapping_plot(plot, data['mapping'], dataset.size)
@@ -575,7 +582,8 @@ class RuntimeCalibration:
             )
 
         validate_stereo_bundle(solution)
-        out_dir = (saved_dir(self.calibration_dir) / dataset.metadata['dataset_id']
+        session_name = (self.work_dir or dataset.path.parent).name
+        out_dir = (saved_dir(self.calibration_dir) / session_name
                    if stage else auto_dir(self.calibration_dir))
         out_dir = out_dir.resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -673,6 +681,7 @@ class RuntimeCalibration:
         }
 
         result = self._write_report(dataset, model, framing, result)
+        atomic_json(out.with_suffix('.report.json'), result)
         print(
             f"[calibration] saved {out} | Stereo RMS={solution['stereo_rms']:.4f} | "
             f"sample epipolar mean/max={epi_mean:.3f}/{epi_max:.3f}px | "

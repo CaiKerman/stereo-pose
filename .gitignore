@@ -58,3 +58,10 @@ dist/
 
 # PyArmor local build intermediates
 .pyarmor/
+
+# Local operator data and generated cache
+/runtime/cache/
+/runtime/legacy_imports.json
+/runtime/webcam_settings.json
+/用户数据/
+/config.json
