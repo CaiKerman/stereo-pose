@@ -52,3 +52,9 @@ output/
 build/
 dist/
 *.egg-info/
+
+# Local packager virtual environment
+.build-venv/
+
+# PyArmor local build intermediates
+.pyarmor/

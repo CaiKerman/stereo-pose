@@ -1,4 +1,89 @@
+# 2026-12-09 集成审核状态
+
+所有者授权合并既有 PR，原有“不要合并”的历史条款被覆盖。实机验收未完成，以下硬件与精度反馈保持 OPEN；不能视为已通过。封包回归处理见 CHANGE_SUMMARY.md 和 TEST_REPORT.md。
+
+## OPEN — 2026-11-03 W rectification preview hides targets
+
+Owner reports ArUco codes clearly present in live LEFT/RIGHT camera images but absent in W frozen modal: root cause the modal intentionally rectified the full images with a large-crop NPZ. PR #8 now shows full uncropped original frozen frames, draws original-corner IDs and projects fitted XYZ axes back to original left pixels; triangulation geometry and quality gates unchanged. Added regression tests, still require full suite and owner Windows UI acceptance.
+
+Status note: after initial implementation, invalid-pair filtering was added for sample sets larger than the original 12-pair minimum. Review it alongside the new `corner_order_rejected_indices` NPZ field and regression case; no 24-pair minimum added.
+
+## OPEN — 2026-11-03 owner-requested C→R stereo checkerboard correspondence repair
+
+Confirmed source-code gap: Task002 metric verification `V` canonicalizes direct vs reversed_180 with known stereo geometry, but Task004/005 NPZ solve `_load_points` and `stereoCalibrate` independently index left/right corners without cross-camera consistency verification. PR #8 now adds pre-solve direct/reversed_180 hypothesis RANSAC, clear ambiguous/invalid rejection, orientation metadata, and fail-before-publish for catastrophic epipolar geometry, retaining 12-pair minimum and arbitrary different camera intrinsics/rig angle. Synthetic local verification and formal new tests are documented in TEST_REPORT; full repo and Windows hardware acceptance remain OPEN. No PR merging or retargeting.
+
+## OPEN — 2026-11-03 manual NPZ loading and export operator verification
+
+Owner requested explicit load/save NPZ buttons after discovering prior calibration was not selected. Added `L` to load chosen NPZ, live validation and confirmation/persistent SHA-256 selection, and `K` to Save As the current full archive to any chosen destination without switching it. Current NPZ filename and path exposed in UI. Unit and injected integration tests added; owner Windows acceptance and full suite remain outstanding. Keep PR #8 unmerged and do not edit dependent PR topology.
+
+## OPEN — 2026-11-03 W world-coordinate alignment failed
+
+Owner W screenshot: ID 0..3 show 2D recognition, but `ID 0 corner0 fails stereo geometry` prevents 3D world registration; W frozen-video pane also collapsed. Current PR #8 adds numeric pixel/depth error reporting and deferred W splitter setup, plus tests. Actual root cause remains unknown until measured residuals become visible; do not relax quality gates or mark physical accuracy accepted. Full suite and owner hardware follow-up pending. Do not merge PR #8.
+
+## OPEN — 2026-11-03 second Task005 Windows GUI acceptance
+
+Owner screenshot confirms main camera viewport collapsed to a thin horizontal strip above the data tabs. New UI-only layout patch pushed to existing PR #8, with a native smoke test forcing a one-pixel splitter and verifying recovery, plus normal resolution/mode visibility assertions. Wait for actual Windows video validation and full test suite; do not merge or retarget PR.
+
+## OPEN — 2026-11-03 Windows Tk camera preview hardware acceptance
+
+Owner reported native Tk GUI lacks camera imagery while `STEREO_POSE_UI=opencv` succeeds. Existing Task005 PR #8 carries a PNG/base64 + viewport redraw repair and new tests. Pending: rerun full checkout regressions and validate real Windows left/right live previews including C/W/resize. Preserve PR topology and original measurement modules.
+
+Task005 delivery: PR #8 https://github.com/CaiKerman/stereo-pose/pull/8
+Tested implementation commit: `5bcc3135f2ebe93bf5785fef90a4ca3b0c98f738`; following completion commit changes documentation only.
+
+# REVIEW_INBOX — Task005
+
+UI implementation and self-review complete; no outstanding software blocker.
+Branch feat/005-responsive-desktop-ui based on exact delivered Task004 b093e2d.
+331 full test methods +60 subtests and 10 native GUI methods at each of three DPI
+profiles passed. Protected lower layers remain identical. Owner Windows/physical
+acceptance pending; no merge or topology change authorized. Submission PR/head is recorded above.
+
+## Previous review inbox
+
 # REVIEW_INBOX.md
+
+## ACTIVE — Task004 auto capture repair delivered
+
+PR #7: https://github.com/CaiKerman/stereo-pose/pull/7 ; branch
+`fix/004-calibration-auto-capture` -> `feat/003b-default-camera-midpoint`.
+Tested code `b2922dbaa3ffe4cfdaa593a28f15737a9318adb4`; 312 methods + 48
+subtests passed, unittest 312 OK. No outstanding code blocker found in self-review.
+Low-rate window deadlock reproduced; stable evidence/state/diagnostics repaired.
+Corner drift/order, lost evidence, repeat poses, cached manual force including
+SPACE after AUTO, image write error, actual SB detection and original solver/NPZ
+paths verified. Protected math/world/CSV modules untouched.
+Owner hardware acceptance and reported RMS cause remain open; no accuracy claim.
+Existing PR #2/#3/#6 unchanged/unmerged; no merge or topology changes.
+
+## Historical Task003B review
+
+## ACTIVE — Task003B default camera midpoint
+
+2026-10-13 readiness follow-up COMPLETE: implementation
+`3d977f45f65f77f75eac29351724ceb124d717e8`; 285 methods + 35 subtests pass,
+unittest 285 OK. Reproduced and resolved launcher model-path/BOM issues,
+missing moved explicit calibration recovery (exact SHA only), and startup camera
+resource leaks. No outstanding code blocker found. Existing physical Windows
+acceptance remains unclaimed; same PR #6, no topology changes/merge.
+Earlier implementation hashes/counts below are historical midpoint delivery.
+
+Delivered PR: https://github.com/CaiKerman/stereo-pose/pull/6 .
+Implementation head: `59b2e90e312244976372fb001da07f138b37fc6f`;
+full pytest 274 methods + 32 subtests / unittest 274 OK. Subsequent reports-only
+delivery commit does not change tested code.
+
+Owner at 2026-10-12 21:15 explicitly requested a new branch from delivered
+`trae/agent-c3dfMx`; use `feat/003b-default-camera-midpoint`, base PR to that
+parent. Earlier no-new-branch restrictions apply to Task003A history only.
+Implemented default live/CSV midpoint frame with exact baseline axis and
+camera-level/up assumption. Saved W takes priority, zero preserves default
+axes/assumption, stereo solve derives a new default. Original v1.2 fields and
+quality gates unchanged. See CURRENT_TASK and Task003B instruction/test report.
+No outstanding code blocker identified; Windows/physical direction and W/CSV
+acceptance remain with the owner. Do not merge any PR.
+
+## Previous Task003A record
 
 ## ACTIVE — Task003A P0 delivered / owner hardware acceptance pending
 
