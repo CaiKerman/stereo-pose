@@ -1,3 +1,11 @@
+# Stereo Pose — 当前统一入口
+
+- 源码运行：`RUN_ME.bat`（或 `python RUN_ME.py`），沿用已安装依赖的 Python 环境、本地模型、config.json、runtime。
+- Windows 封装：`BUILD_LOCAL_EXE.bat`，构建机需要 Python 3.12 x64、构建依赖与本地 `yolo11n-pose.pt`。成功后分发完整 `dist/StereoPose/`，终端用户不需安装 Python。
+- PyArmor 许可可用才尝试混淆；失败回退普通 PyInstaller 字节码包，`PACKAGING_MODE.txt` 明示实际模式，不保证加密。构建时执行无相机 CPU 推理检查。当前仅合并源码与构建脚本，尚未实际发布/验收 EXE。
+- 旧标定不可用时仍可启动并 C/R 重新标定；不自动用不同几何的同名文件替换，测量一致性检查保留。L 可主动选择文件，W 可重新配准。
+- 下方各阶段文档中的“保持 PR 开放/不合并”属于历史交付记录，本轮由所有者明确授权集成，不再作为禁止合并的现行要求。
+
 ## Task005 responsive Chinese desktop interface (2026-10-14)
 
 `feat/005-responsive-desktop-ui` adds an optional native desktop presentation:

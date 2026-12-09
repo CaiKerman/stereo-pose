@@ -1,3 +1,15 @@
+# 2026-12-09 所有者审核提示
+
+所有者明确授权合并依赖链，暂不实际封包。合并不等于 Windows 实机、Action 4 精度或混淆验收。普通 PyInstaller 备用包没有加密；未来需保护版时另行评估。恢复标定一致性检查仅限制不可信的 XYZ/旧 W/错误候选，不阻止用户打开软件重新标定。旧的待验收项保留如下，不视作已解决。
+
+# Task006 审核项
+
+[审核 PR #10](https://github.com/CaiKerman/stereo-pose/pull/10) · 已验证的实现提交 `af70aa96d5d77052131f831748f59cbf6037ae2a`。
+
+- 独立分支 `feat/006-stereo-projection-audit` 从 PR #8 的 `d7bf68fcf5889bec660234abb43369701b510a30` 开始。审核目标为 `feat/005-responsive-desktop-ui`，依赖其中文桌面界面、NPZ 加载和 W 原始预览。
+- 用同一轮真实棋盘采集比较三种模型。测试前后用固定棋盘检查动态映射，分离投影模型、双目外参、W 配准和人体识别误差。须以独立 XYZ 对照确认实机精度。
+- 测试路径、限制和已知基线失败修复见 TEST_REPORT.md。操作见 `docs/instructions/006_PROJECTION_MODEL_EXPERIMENT.md`。
+
 ## 2026-11-03 World dialog viewer crop issue
 
 Owner photo showed missing ArUco target in W while visible in full live preview. Diagnosed unconditional full-frame NPZ rectification/zoom in W `world_setup.py`. GUI-only fix shows raw frozen full FOV, draws raw marker outlines and reverse-projects 3D coordinate axes to raw left pixels; internal 3D triangulation remains on the same rectified coordinates. Numerical sensor quality claims are unchanged: previous 14+px measured epipolar errors still need independent diagnosis; do not silently relax 3px quality gate. Full Windows camera acceptance and repository tests pending. Existing PR #8 open.

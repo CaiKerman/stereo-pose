@@ -1,3 +1,7 @@
+# 2026-12-09 集成审核状态
+
+所有者授权合并既有 PR，原有“不要合并”的历史条款被覆盖。实机验收未完成，以下硬件与精度反馈保持 OPEN；不能视为已通过。封包回归处理见 CHANGE_SUMMARY.md 和 TEST_REPORT.md。
+
 ## OPEN — 2026-11-03 W rectification preview hides targets
 
 Owner reports ArUco codes clearly present in live LEFT/RIGHT camera images but absent in W frozen modal: root cause the modal intentionally rectified the full images with a large-crop NPZ. PR #8 now shows full uncropped original frozen frames, draws original-corner IDs and projects fitted XYZ axes back to original left pixels; triangulation geometry and quality gates unchanged. Added regression tests, still require full suite and owner Windows UI acceptance.

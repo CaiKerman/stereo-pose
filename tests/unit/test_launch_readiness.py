@@ -92,8 +92,9 @@ class TestLauncherReadiness(unittest.TestCase):
         np.savez(copied, **b)
         old.unlink()
         before = self.config.read_bytes()
-        with self.assertRaisesRegex(RuntimeError, 'STOP'):
-            self.launch()
+        # Recovery must not substitute a different archive or block the UI.
+        _, run_main = self.launch()
+        run_main.assert_called_once()
         self.assertEqual(self.config.read_bytes(), before)
 
     def test_BOM_config_survives_load_camera_choice_and_world_activation(self):
