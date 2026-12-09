@@ -73,6 +73,23 @@ def check_dependencies() -> None:
         )
 
 
+def package_smoke_test() -> None:
+    """Build-host acceptance only; never runs during ordinary startup."""
+    import numpy as np
+    import cv2
+    import torch
+    from stereo_pose.app import runner  # exercise transitive imports
+    from stereo_pose.pose.estimator import PoseEstimator
+
+    print(f"[package-test] torch={torch.__version__} OpenCV={cv2.__version__}")
+    if not hasattr(cv2, "aruco"):
+        raise RuntimeError("Packaged OpenCV is missing ArUco")
+    estimator = PoseEstimator(ROOT / "yolo11n-pose.pt", "cpu")
+    image = np.zeros((320, 320, 3), dtype=np.uint8)
+    left, right = estimator.infer_pair(image, image)
+    print("[package-test] model loaded, CPU inference pair OK")
+
+
 def main() -> None:
     print(f'[setup] {"Executable" if getattr(sys, "frozen", False) else "Python"}: {sys.executable}')
     if not getattr(sys, "frozen", False):
@@ -157,4 +174,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--package-smoke-test"]:
+        package_smoke_test()
+    else:
+        main()

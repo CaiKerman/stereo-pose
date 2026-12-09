@@ -13,6 +13,8 @@ if not "%BUILD_EXIT%"=="0" (
         echo Open the entire dist\StereoPose folder. Keep _internal alongside the EXE.
     ) else (
         echo [BUILD INCOMPLETE] No EXE exists under dist\StereoPose.
+        set "BUILD_EXIT=1"
     )
 )
 pause
+exit /b %BUILD_EXIT%

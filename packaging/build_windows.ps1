@@ -1,74 +1,75 @@
-# Windows build of the PR10 portable app. Only the BUILD host needs Python.
+# Build on Windows only. Runtime is offline; no license prompt or runtime gate.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $repo
 
-# Copy the first-party source into a single flat import root. Both the entry
-# and stereo_pose must share their parent folder for PyArmor --pack to replace
-# the same modules that PyInstaller analyzed from original source.
+# Locate a local default pose weight before touching any existing distribution.
+$model = @(".\yolo11n-pose.pt", "dist\StereoPose\yolo11n-pose.pt", "build\portable_user_data\yolo11n-pose.pt") |
+    Where-Object { Test-Path $_ -PathType Leaf } | Select-Object -First 1
+if (-not $model) {
+    throw "Local yolo11n-pose.pt is missing. Copy your existing model into the repository root and run again."
+}
+$model = (Resolve-Path $model).Path
 $stage = "build\package_source"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item "RUN_ME.py" (Join-Path $stage "RUN_ME.py")
 Copy-Item "src\stereo_pose" (Join-Path $stage "stereo_pose") -Recurse
+Copy-Item $model (Join-Path $stage "yolo11n-pose.pt")
 
-# Preserve editable user files before replacing a previously built onedir.
+# Move the entire previous package aside; do not delete user data.
 $old = "dist\StereoPose"
-$backup = "build\portable_user_data"
-# Preserve backups across failed builds. A previous packaging attempt may
-# have removed dist/StereoPose, leaving the sole copy in this backup folder.
-New-Item -ItemType Directory -Force -Path $backup | Out-Null
-foreach ($name in @("config.json", "runtime")) {
-    $original = Join-Path $old $name
-    if (Test-Path $original) {
-        $destination = Join-Path $backup $name
-        if (Test-Path $destination) { Remove-Item $destination -Recurse -Force }
-        Copy-Item $original $destination -Recurse -Force
+$previous = Join-Path $repo ("build\portable_previous_" + [Guid]::NewGuid().ToString("N"))
+$legacy = Join-Path $repo "build\portable_user_data"
+$hadOld = Test-Path $old
+if ($hadOld) { Move-Item $old $previous }
+$success = $false
+try {
+    $pack_mode = "PyArmor-obfuscated"
+    pyarmor gen --pack "packaging\StereoPose.spec" -r (Join-Path $stage "RUN_ME.py") (Join-Path $stage "stereo_pose")
+    $pack_exit = $LASTEXITCODE
+    if ($pack_exit -ne 0 -or -not (Test-Path "dist\StereoPose\StereoPose.exe" -PathType Leaf)) {
+        Write-Warning "PyArmor did not produce a protected EXE. Falling back to ordinary PyInstaller bytecode packaging (NOT encrypted or obfuscated)."
+        $pack_mode = "PyInstaller-bytecode"
+        # Never mix partially built protected files with the fallback.
+        if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+        python -m PyInstaller --noconfirm --clean "packaging\StereoPose.spec"
+        if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed." }
+    }
+    $exe = Join-Path $repo "dist\StereoPose\StereoPose.exe"
+    if (-not (Test-Path $exe -PathType Leaf)) { throw "No new EXE was produced." }
+    New-Item -ItemType Directory -Force -Path "dist\StereoPose\configs" | Out-Null
+    Copy-Item "configs\default.json" "dist\StereoPose\configs\default.json" -Force
+    Copy-Item (Join-Path $stage "yolo11n-pose.pt") "dist\StereoPose\yolo11n-pose.pt" -Force
+    Copy-Item "packaging\README_WINDOWS.txt" "dist\StereoPose\README_WINDOWS.txt" -Force
+    Copy-Item "docs\instructions\006_PROJECTION_MODEL_EXPERIMENT.md" "dist\StereoPose\PR10_projection_guide.md" -Force
+
+    # Restore only editable user data. The complete previous package is retained.
+    $data = if ($hadOld) { $previous } else { $legacy }
+    foreach ($name in @("config.json", "runtime")) {
+        $item = Join-Path $data $name
+        if (Test-Path $item) { Copy-Item $item $old -Recurse -Force }
+    }
+    if (Test-Path $data) {
+        Get-ChildItem $data -Filter "*.pt" -File | ForEach-Object {
+            Copy-Item $_.FullName $old -Force
+        }
+    }
+    # Build-time acceptance check only: no cameras, no user configuration edits.
+    & $exe --package-smoke-test
+    if ($LASTEXITCODE -ne 0) { throw "Packaged import/model/CPU inference smoke test failed." }
+    Set-Content "dist\StereoPose\PACKAGING_MODE.txt" -Value $pack_mode -Encoding utf8
+    $success = $true
+    Write-Host "Windows portable package: $exe"
+    Write-Host "Packaging mode: $pack_mode"
+    if ($hadOld) { Write-Host "Previous package retained: $previous" }
+} finally {
+    if (-not $success) {
+        if (Test-Path $old) {
+            Move-Item $old (Join-Path $repo ("build\portable_failed_" + [Guid]::NewGuid().ToString("N")))
+        }
+        if ($hadOld -and (Test-Path $previous)) { Move-Item $previous $old }
+        Write-Warning "Build failed; previous distribution restored if one existed."
     }
 }
-if (Test-Path $old) {
-    Get-ChildItem $old -Filter "*.pt" -File | ForEach-Object {
-        Copy-Item $_.FullName (Join-Path $backup $_.Name) -Force
-    }
-    Remove-Item $old -Recurse -Force
-}
-
-# Build-time model download only; no network or license key at app startup.
-if (-not (Test-Path ".\yolo11n-pose.pt")) {
-    Invoke-WebRequest -Uri "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n-pose.pt" -OutFile ".\yolo11n-pose.pt"
-}
-
-# IMPORTANT: --pack reads the UNOBFUSCATED source graph and patches the
-# .spec to replace its modules with PyArmor output. Do not run PyInstaller
-# directly against protected RUN_ME.py: hidden imports will be incomplete.
-$pack_mode = "PyArmor-obfuscated"
-pyarmor gen --pack "packaging\StereoPose.spec" -r (Join-Path $stage "RUN_ME.py") (Join-Path $stage "stereo_pose")
-if ($LASTEXITCODE -ne 0) {
-    Write-Warning "PyArmor could not complete (trial licenses can report 'out of license')."
-    Write-Warning "Continuing with PyInstaller-only EXE. The application will run without Python; code protection is weaker."
-    $pack_mode = "PyInstaller-bytecode"
-    python -m PyInstaller --noconfirm --clean "packaging\StereoPose.spec"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Error "PyInstaller failed to build. No new EXE has been produced."
-        exit 1
-    }
-}
-if (-not (Test-Path "dist\StereoPose\StereoPose.exe")) {
-    Write-Error "The packer did not produce dist\StereoPose\StereoPose.exe."
-    exit 1
-}
-
-New-Item -ItemType Directory -Force -Path "dist\StereoPose\configs" | Out-Null
-Copy-Item "configs\default.json" "dist\StereoPose\configs\default.json" -Force
-Copy-Item "yolo11n-pose.pt" "dist\StereoPose\yolo11n-pose.pt" -Force
-Copy-Item "packaging\README_WINDOWS.txt" "dist\StereoPose\README_WINDOWS.txt" -Force
-Copy-Item "docs\instructions\006_PROJECTION_MODEL_EXPERIMENT.md" "dist\StereoPose\PR10_标定对照说明.md" -Force
-
-# Restore user's editable content without checking hashes or refusing edits.
-Get-ChildItem $backup -Force | ForEach-Object {
-    Copy-Item $_.FullName "dist\StereoPose\" -Recurse -Force
-}
-Write-Host "Windows portable package: $repo\dist\StereoPose\StereoPose.exe"
-Write-Host "Packaging mode: $pack_mode"
-Set-Content "dist\StereoPose\PACKAGING_MODE.txt" -Value $pack_mode -Encoding utf8

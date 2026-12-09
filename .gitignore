@@ -55,3 +55,6 @@ dist/
 
 # Local packager virtual environment
 .build-venv/
+
+# PyArmor local build intermediates
+.pyarmor/
