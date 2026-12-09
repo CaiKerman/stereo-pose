@@ -453,9 +453,10 @@ class DesktopDisplay:
         self.ttk.Label(frame, text='请在相机本机核对。无法确认的字段留空。').grid(
             row=0, column=0, columnspan=3, sticky='w')
         fields = {}
-        for col, (side, label) in enumerate((('left', '左'), ('right', '右')), 1):
+        inputs = (('left', '双目模组'),) if 'side_by_side' in modes else (('left', '左相机'), ('right', '右相机'))
+        for col, (side, label) in enumerate(inputs, 1):
             mode = modes[side]
-            self.ttk.Label(frame, text=f'{label}相机 #{mode["index"]}｜{mode["reported_size"]}').grid(row=1, column=col)
+            self.ttk.Label(frame, text=f'{label} #{mode["index"]}｜{mode["reported_size"]}').grid(row=1, column=col)
             fields[str(mode['index'])] = entries = {}
             for row, key in enumerate(MANUAL_FIELDS, 2):
                 variable = self.tk.StringVar(value=mode['operator_confirmed'][key] or '')

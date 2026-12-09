@@ -32,17 +32,20 @@ class TestTrackingLifecycle(unittest.TestCase):
             q=np.c_[xyz,np.ones(17)]@P.T;return q[:,:2]/q[:,2:]
         self.L=proj(self.tri.P1);self.R=proj(self.tri.P2);self.image=np.zeros((720,1280,3),np.uint8)
 
-    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None):
+    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None, packed_frame=None):
         from stereo_pose.app.measurements import append_readout
         self.readout_registrations = []
         def draw_readout(canvas, rows, registration, *args, **kwargs):
             self.readout_registrations.append(registration)
             return append_readout(canvas, rows, registration, *args, **kwargs)
         estimator=Mock();results=[Mock(),Mock()]
+        self.estimator_for_test = estimator
         for result in results:result.plot.return_value=self.image.copy()
         estimator.infer_pair.return_value=results
         estimator.best_person.side_effect=lambda result:(self.L if result is results[0] else self.R,np.ones(17),0,1)
         camera=Mock();camera.get.side_effect=lambda k: {3:1280,4:720,5:30}.get(k,0)
+        if packed_frame is not None:
+            camera.read.return_value = True, packed_frame
         calibrator=Mock();calibrator.active=False
         calibrator.start.side_effect=lambda:setattr(calibrator,'active',True)
         calibrator.stop_without_delete.side_effect=lambda:setattr(calibrator,'active',False)
@@ -97,7 +100,8 @@ class TestTrackingLifecycle(unittest.TestCase):
                 from stereo_pose.app.desktop import HighGuiDisplay
                 stack.enter_context(patch('stereo_pose.app.runner.create_display',return_value=HighGuiDisplay()))
                 stack.enter_context(patch('stereo_pose.app.desktop.configure_highgui',return_value=False))
-            for name,value in [('PoseEstimator',estimator),('open_camera',camera),('RuntimeCalibration',calibrator),('build_publisher',publisher),('resolve_device','cpu')]:
+            open_camera = stack.enter_context(patch('stereo_pose.app.runner.open_camera', return_value=camera))
+            for name,value in [('PoseEstimator',estimator),('RuntimeCalibration',calibrator),('build_publisher',publisher),('resolve_device','cpu')]:
                 stack.enter_context(patch('stereo_pose.app.runner.'+name,return_value=value))
             read=stack.enter_context(patch('stereo_pose.app.runner.read_stereo_pair',side_effect=pair))
             stack.enter_context(patch('stereo_pose.app.runner.time.perf_counter_ns',side_effect=lambda:clock['t']))
@@ -108,9 +112,57 @@ class TestTrackingLifecycle(unittest.TestCase):
             wizard=stack.enter_context(patch('stereo_pose.app.runner.run_world_setup',return_value=world_result))
             stack.enter_context(patch('stereo_pose.app.runner.append_readout',side_effect=draw_readout))
             run(self.args,self.cfg)
-        self.assertEqual(read.call_count,len(keys));self.assertEqual(estimator.infer_pair.call_count,len(keys)-calibrator.process.call_count)
-        self.assertEqual(camera.release.call_count,2);publisher.close.assert_called_once()
+        if packed_frame is None:
+            self.assertEqual(read.call_count, len(keys))
+            self.assertEqual(camera.release.call_count, 2)
+        else:
+            index = self.cfg["camera"]["side_by_side"]["index"]
+            open_camera.assert_called_once_with(index, 1280, 720, 30, "auto", fourcc="MJPG", buffer_size=1)
+            read.assert_not_called()
+            self.assertEqual(camera.read.call_count, len(keys))
+            camera.release.assert_called_once()
+        self.assertEqual(estimator.infer_pair.call_count, len(keys)-calibrator.process.call_count)
+        publisher.close.assert_called_once()
         return publisher,wizard
+
+    def test_side_by_side_delivers_native_eye_frames_to_tracking_and_calibration(self):
+        self.cfg["camera"].update(mode="side_by_side", side_by_side={"index": 4, "swap": True})
+        frame_left = np.full_like(self.image, 30)
+        frame_right = np.full_like(self.image, 120)
+        packed_frame = np.concatenate([frame_right, frame_left], axis=1)
+        previous = self.cal.read_bytes()
+
+        self.execute([ord("c"), ord("c"), ord("q")], native=True, packed_frame=packed_frame)
+
+        infer_left, infer_right = self.estimator_for_test.infer_pair.call_args.args
+        process_left, process_right = self.calibrator_for_test.process.call_args.args
+        for left, right in ((infer_left, infer_right), (process_left, process_right)):
+            np.testing.assert_array_equal(left, frame_left)
+            np.testing.assert_array_equal(right, frame_right)
+        context = self.calibrator_for_test.set_camera_context.call_args.kwargs
+        self.assertEqual((context["left_index"], context["right_index"]), (4, 4))
+        self.assertEqual(context["modes"]["side_by_side"], {"stream_size": [2560, 720], "swap": True})
+        view = self.display_for_test.show.call_args.kwargs["view"]
+        self.assertIn("标定采集方式与当前输入不同", view["warnings"])
+        self.assertTrue(all(row[1:4] == ("—", "—", "—") for row in view["rows"]))
+        self.assertEqual(self.cal.read_bytes(), previous)
+
+    def test_side_by_side_loads_matching_calibration_and_records_xyz(self):
+        self.cfg["camera"].update(mode="side_by_side", side_by_side={"index": 0, "swap": False})
+        bundle = read_bundle(self.cal)
+        bundle["capture_context_json"] = np.array(json.dumps({
+            "modes": {"side_by_side": {"stream_size": [2560, 720], "swap": False}},
+        }))
+        np.savez(self.cal, **bundle)
+        packed_frame = np.concatenate([self.image, self.image], axis=1)
+
+        self.execute([ord("t"), ord("q")], native=True, packed_frame=packed_frame)
+
+        view = self.display_for_test.show.call_args.kwargs["view"]
+        self.assertTrue(any(row[1:4] != ("—", "—", "—") for row in view["rows"]))
+        metadata = json.loads(next((self.root / "recordings").glob("session_*/session.json")).read_text())
+        self.assertEqual(metadata["actual_image_size"], [1280, 720])
+        self.assertEqual(metadata["camera"]["left"], metadata["camera"]["right"])
 
     def test_native_candidate_waits_for_explicit_activation(self):
         candidate=synthetic_calibration(self.root/'staged.npz')

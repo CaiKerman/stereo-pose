@@ -337,14 +337,57 @@ class TestRunCameraSelection(unittest.TestCase):
             self.assertTrue(fake.all_handles_released_exactly_once())
             self.assertTrue(any("usable cameras: CAM [0, 1, 2]" in m for m in logs))
 
-    def test_fewer_than_two_cameras_warns_and_cancel_keeps_config(self):
+    def test_one_camera_offers_side_by_side_and_cancel_keeps_config(self):
         with tempfile.TemporaryDirectory() as d:
             cfg_path = _write_config(Path(d) / "config.json", camera={"left": 0, "right": 1})
             before = cfg_path.read_bytes()
             fake = FakeCameras({0: "ok"})
             choice, ui, logs = self.run_picker(fake, [KEY_ESC], cfg_path)
             self.assertIsNone(choice)
-            self.assertTrue(any("only 1 usable" in m for m in logs))
+            self.assertTrue(any("one video stream (CAM 0)" in m and "press B" in m for m in logs))
+            self.assertEqual(cfg_path.read_bytes(), before)
+            self.assertTrue(fake.all_handles_released_exactly_once())
+
+    def test_side_by_side_preview_swap_persistence_and_return_to_dual(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = _write_config(Path(d) / "config.json", camera={"left": 1, "right": 2})
+            pixel_left = [40, 50, 60]
+            pixel_right = [130, 140, 150]
+            packed = np.empty((36, 128, 3), dtype=np.uint8)
+            packed[:, :64] = pixel_left
+            packed[:, 64:] = pixel_right
+            fake = FakeCameras({4: "ok"})
+            fake.read = lambda cam: (True, packed)
+
+            choice, ui, _ = self.run_picker(fake, [_k("b"), _k("4"), _k("x"), KEY_ENTER], cfg_path)
+
+            self.assertEqual((choice.mode, choice.left, choice.right, choice.swap),
+                             ("side_by_side", 4, 4, True))
+            np.testing.assert_array_equal(ui.canvases[-2][100, 200], pixel_left)
+            np.testing.assert_array_equal(ui.canvases[-1][100, 200], pixel_right)
+            np.testing.assert_array_equal(ui.canvases[-1][100, 600], pixel_left)
+            settings = load_config(cfg_path)["camera"]
+            self.assertEqual(settings["side_by_side"], {"index": 4, "swap": True})
+            self.assertEqual((settings["left"], settings["right"]), (1, 2))
+            self.assertTrue(fake.all_handles_released_exactly_once())
+
+            restored, _, _ = self.run_picker(FakeCameras({4: "ok"}), [KEY_ENTER], cfg_path)
+            self.assertEqual(restored, choice)
+
+            dual, _, _ = self.run_picker(FakeCameras({1: "ok", 2: "ok"}),
+                                        [_k("b"), _k("1"), _k("2"), KEY_ENTER], cfg_path)
+            self.assertEqual((dual.mode, dual.left, dual.right), ("dual", 1, 2))
+            settings = load_config(cfg_path)["camera"]
+            self.assertEqual(settings["mode"], "dual")
+            self.assertEqual(settings["side_by_side"], {"index": 4, "swap": True})
+
+    def test_cancel_after_selecting_side_by_side_keeps_previous_config(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg_path = _write_config(Path(d) / "config.json")
+            before = cfg_path.read_bytes()
+            fake = FakeCameras({0: "ok"})
+            choice, _, _ = self.run_picker(fake, [_k("b"), _k("0"), _k("x"), KEY_ESC], cfg_path)
+            self.assertIsNone(choice)
             self.assertEqual(cfg_path.read_bytes(), before)
             self.assertTrue(fake.all_handles_released_exactly_once())
 
@@ -354,7 +397,7 @@ class TestRunCameraSelection(unittest.TestCase):
             fake = FakeCameras({})
             choice, ui, logs = self.run_picker(fake, [_k("q")], cfg_path)
             self.assertIsNone(choice)
-            self.assertTrue(any("only 0 usable" in m for m in logs))
+            self.assertTrue(any("no usable cameras" in m and "press R" in m for m in logs))
             self.assertEqual(fake.release_log, [])
             self.assertEqual(ui.destroy_count, 1)
 

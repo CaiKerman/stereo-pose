@@ -1,3 +1,16 @@
+# Task007 · 单设备双目验证
+
+Linux，Python 3.12.16，OpenCV Contrib 4.13.0，NumPy 2.3.5。摄像头与窗口使用模拟输入，拆分、预览绘制、标定兼容性和三维计算使用项目实现。
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m unittest tests.unit.test_camera_selection tests.unit.test_camera tests.unit.test_config tests.unit.test_launch_readiness tests.integration.test_task003_runtime` | 113 通过 |
+| `PYTHONPATH=src python -m pytest -q` | 376 通过、74 子测试通过、1 失败 |
+| `PYTHONPATH=src python -m unittest discover -s tests -t .` | 376 通过、1 失败 |
+| 同环境在 `2e1b796` 上运行 `PYTHONPATH=src python -m unittest discover -s tests -t .` | 368 通过、1 失败 |
+
+本分支和基线均在 `test_extreme_fisheye_correspondence_and_quality_scale` 命中 OpenCV `CALIB_CHECK_COND`。新增 8 项通过，覆盖单次读帧、像素与左右路由、配置、标定失配，以及匹配标定后的三维坐标与录制。Windows 实机验收需用模组确认左右视图、实际取流尺寸及新标定效果。
+
 # 2026-12-09 集成审核验证范围
 
 本轮远程检查七个 PR 的文件清单、依赖链、既有测试报告及 #11 实际改动；恢复 #10 标定一致性实现，新增/修订启动回归与构建时 smoke test。连接器不能提供完整本地私有 checkout 和 Windows 执行环境。本轮没有重新运行全量 pytest/unittest，也没有构建 EXE，以下 369 项/74 子测试等是 Task006 历史报告，不是本轮结果。

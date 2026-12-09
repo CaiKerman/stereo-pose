@@ -27,7 +27,7 @@ from stereo_pose.calibration.camera_settings import (camera_modes, compare_camer
                                                      load_camera_notes, save_camera_notes)
 from stereo_pose.calibration.experiment import preview_pair
 from stereo_pose.geometry.projection import rectify_stereo
-from stereo_pose.capture.camera import open_camera, read_stereo_pair
+from stereo_pose.capture.camera import SIDE_BY_SIDE, open_camera, read_side_by_side_pair, read_stereo_pair
 from stereo_pose.config import load_config
 from stereo_pose.app.measurements import measure_frame, make_readout, append_readout
 from stereo_pose.app.world_setup import run_world_setup
@@ -171,9 +171,8 @@ def _camera_mode_issues(path, modes):
         return [], []
     try:
         with np.load(path, allow_pickle=False) as archive:
-            if 'capture_context_json' not in archive:
-                return [], []
-            return compare_camera_modes(json.loads(str(archive['capture_context_json'].item())), modes)
+            context = json.loads(str(archive['capture_context_json'].item())) if 'capture_context_json' in archive else {}
+            return compare_camera_modes(context, modes)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         return [], [f'无法核对 NPZ 相机设置：{error}']
 
@@ -296,6 +295,8 @@ def _run(args, cfg, resources):
     r = cfg["runtime"]
     d = cfg.get("diagnostics", {})
 
+    if args.left_cam is not None or args.right_cam is not None:
+        c = {**c, "mode": "dual"}
     if args.left_cam is not None:
         c["left"] = args.left_cam
     if args.right_cam is not None:
@@ -346,18 +347,44 @@ def _run(args, cfg, resources):
 
     fourcc = c.get("fourcc", "MJPG")
     buffer_size = c.get("buffer_size", 1)
+    sbs = c["side_by_side"] if c.get("mode") == SIDE_BY_SIDE else None
+    swap = sbs["swap"] if sbs is not None else False
+    camera_indexes = (sbs["index"], sbs["index"]) if sbs is not None else (c["left"], c["right"])
+    requested_size = int(c["width"]), int(c["height"])
+
     resources.callback(_close_windows)
-    left = open_camera(c["left"], c["width"], c["height"], c["fps"], c["backend"], fourcc=fourcc, buffer_size=buffer_size)
+    left = open_camera(camera_indexes[0], *requested_size, c["fps"], c["backend"],
+                       fourcc=fourcc, buffer_size=buffer_size)
     resources.callback(left.release)
-    right = open_camera(c["right"], c["width"], c["height"], c["fps"], c["backend"], fourcc=fourcc, buffer_size=buffer_size)
-    resources.callback(right.release)
+    right = None
+    if sbs is None:
+        right = open_camera(camera_indexes[1], *requested_size, c["fps"], c["backend"],
+                            fourcc=fourcc, buffer_size=buffer_size)
+        resources.callback(right.release)
     estimator = PoseEstimator(p["model"], device, p["detection_confidence"])
     publisher = build_publisher(o)
     resources.callback(publisher.close)
     calibrator = RuntimeCalibration(s, cr)
 
-    active_size = _capture_image_size(left, right, (c["width"], c["height"]))
-    camera_indexes = (c['left'], c['right'])
+    first_pair = None
+    stream_size = None
+    camera_labels = camera_indexes
+    if sbs is None:
+        active_size = _capture_image_size(left, right, requested_size)
+    else:
+        attempts = max(1, int(c.get("selection", {}).get("first_frame_attempts", 5)))
+        for _ in range(attempts):
+            first_pair = read_side_by_side_pair(left, swap=swap)
+            if first_pair[0]:
+                break
+        if not first_pair[0]:
+            raise RuntimeError(f"CAM {camera_indexes[0]} did not deliver a side-by-side frame")
+        eye_height, eye_width = first_pair[1].shape[:2]
+        active_size = (eye_width, eye_height)
+        stream_size = first_pair[3]["stream_size"]
+        halves = ("R", "L") if swap else ("L", "R")
+        camera_labels = tuple(f"{index} (SBS {half})" for index, half in zip(camera_indexes, halves))
+
     try:
         camera_notes = load_camera_notes(runtime_root)
     except (OSError, ValueError) as error:
@@ -365,10 +392,10 @@ def _run(args, cfg, resources):
         camera_notes = {}
 
     def update_camera_context():
-        modes = camera_modes(left, right, camera_indexes, camera_notes)
+        modes = camera_modes(left, right, camera_indexes, camera_notes, stream_size=stream_size, swap=swap)
         calibrator.set_camera_context(
-            left_index=c["left"], right_index=c["right"], backend=c["backend"],
-            requested_size=(int(c["width"]), int(c["height"])), requested_fps=float(c["fps"]),
+            left_index=camera_indexes[0], right_index=camera_indexes[1], backend=c["backend"],
+            requested_size=requested_size, requested_fps=float(c["fps"]),
             actual_fps=_actual_fps(left), modes=modes)
         return modes
 
@@ -378,7 +405,7 @@ def _run(args, cfg, resources):
         _report_calibration_compatibility(
             calib_path, active_size, (s["board_cols"], s["board_rows"]),
             fps=float(c.get("fps")) if c.get("fps") else None,
-            camera_indexes=(c["left"], c["right"]),
+            camera_indexes=camera_indexes,
         )
 
     if calib_path is not None:
@@ -403,12 +430,21 @@ def _run(args, cfg, resources):
     )
 
     print("\nStereo Pose 3D v1.2")
-    print(f"LEFT={c['left']} RIGHT={c['right']} DEVICE={device}")
+    print(f"LEFT={camera_labels[0]} RIGHT={camera_labels[1]} DEVICE={device}")
     print(f"Calibration={calib_path if calib_path else 'NONE'}")
-    print(
-        "Pairing=grab both -> retrieve both. Host skew is diagnostic only; "
-        "commodity webcam exposure timing is not hardware-synchronised."
-    )
+    if sbs is None:
+        print(
+            "Pairing=grab both -> retrieve both. Host skew is diagnostic only; "
+            "commodity webcam exposure timing is not hardware-synchronised."
+        )
+    else:
+        print(
+            f"Side-by-side stream {stream_size[0]}x{stream_size[1]} | "
+            f"each eye {active_size[0]}x{active_size[1]} | one frame per pair. "
+            "Sensor exposure timing is unknown."
+        )
+        if stream_size[0] % 2:
+            print("[capture] Odd side-by-side width. The center seam column is omitted.")
     print(
         "Hotkeys: C=calibration | F=smoothing on/off | G=cleanup | P=pin calib | "
         "D=diagnostics | V=validate board | S=snapshot | M=dev menu | W=world/zero | T=CSV | Q/ESC=quit"
@@ -467,15 +503,23 @@ def _run(args, cfg, resources):
                 )
             prev_loop_ns = loop_ns
 
-            ok, fl, fr, pair_timing = read_stereo_pair(
-                left, right,
-                alternate_order=alternate_grab,
-                frame_index=frame_index,
-            )
+            if first_pair is not None:
+                ok, fl, fr, pair_timing = first_pair
+                first_pair = None
+            elif sbs is not None:
+                ok, fl, fr, pair_timing = read_side_by_side_pair(left, swap=swap)
+            else:
+                ok, fl, fr, pair_timing = read_stereo_pair(
+                    left, right, alternate_order=alternate_grab, frame_index=frame_index,
+                )
             if not ok:
                 raise RuntimeError("Camera pair read failed")
 
             active_size = (fl.shape[1], fl.shape[0])
+            if sbs is not None and pair_timing["stream_size"] != stream_size:
+                stream_size = pair_timing["stream_size"]
+                current_modes = update_camera_context()
+                settings_warnings, settings_mismatch = _camera_mode_issues(calib_path, current_modes)
             sizes = (active_size, (fr.shape[1], fr.shape[0]))
             mismatch = list(settings_mismatch)
             if sizes[0] != sizes[1] or (triangulator is not None and triangulator.image_size is not None
@@ -669,8 +713,8 @@ def _run(args, cfg, resources):
 
             menu_lines = build_menu_lines(
                 menu_expanded,
-                camera_left=c["left"],
-                camera_right=c["right"],
+                camera_left=camera_labels[0],
+                camera_right=camera_labels[1],
                 device=device,
                 cal_state=cal_state,
                 accepted_total=len(joints),
@@ -692,7 +736,7 @@ def _run(args, cfg, resources):
                 key = display.show(pair=display_images, view=tracking_view(
                     readout_rows, measurement_registration, calibrated=measurement_tri is not None,
                     recording=recorder.active, record_status=recorder.status(), smoothing=smoother.enabled,
-                    cameras=(c['left'],c['right']), fps=fps_txt, details=menu_lines,
+                    cameras=camera_labels, fps=fps_txt, details=menu_lines,
                     warnings=alarms+world_warnings, calibration_file=calib_path,
                     model=getattr(triangulator, 'camera_model', None)))
             else:
@@ -761,7 +805,7 @@ def _run(args, cfg, resources):
                                     chosen, active_size,
                                     board=(s['board_cols'], s['board_rows']),
                                     fps=float(c['fps']) if c.get('fps') else None,
-                                    camera_indexes=(c['left'], c['right']),
+                                    camera_indexes=camera_indexes,
                                 )
                             )
                             if sizes[1] != candidate_tri.image_size:
@@ -861,7 +905,9 @@ def _run(args, cfg, resources):
                             "calibration_file": str(calib_path), "calibration_sha256": active_artifact_sha,
                             "coordinate_frame": "rectified_left_camera" if registration is None else registration["name"],
                             "source_frame": "rectified_left_camera", "world": world_metadata,
-                            "model": str(p["model"]), "device": str(device), "camera": dict(c), "actual_image_size": list(active_size),
+                            "model": str(p["model"]), "device": str(device),
+                            "camera": {**c, "left": camera_indexes[0], "right": camera_indexes[1]},
+                            "actual_image_size": list(active_size),
                             "actual_image_size_left": [fl.shape[1], fl.shape[0]],
                             "actual_image_size_right": [fr.shape[1], fr.shape[0]],
                             "timing_note": "host timing only; not sensor exposure timestamps",
@@ -903,10 +949,10 @@ def _run(args, cfg, resources):
                         frame_index=frame_index,
                         wall_timestamp_ns=wall_timestamp_ns,
                         pair_timing=pair_timing,
-                        camera_left=c["left"],
-                        camera_right=c["right"],
+                        camera_left=camera_indexes[0],
+                        camera_right=camera_indexes[1],
                         backend=c["backend"],
-                        requested_size=(int(c["width"]), int(c["height"])),
+                        requested_size=requested_size,
                         actual_size=active_size,
                         frame_left=fl,
                         frame_right=fr,
@@ -951,8 +997,8 @@ def should_pick_cameras(args) -> bool:
 def main():
     ap = argparse.ArgumentParser(description="Stereo camera real-time 3D pose tracker")
     ap.add_argument("--config", default="config.json")
-    ap.add_argument("--left-cam", type=int)
-    ap.add_argument("--right-cam", type=int)
+    ap.add_argument("--left-cam", type=int, help="left camera index for dual-device capture")
+    ap.add_argument("--right-cam", type=int, help="right camera index for dual-device capture")
     ap.add_argument("--device", help="auto / cpu / 0 / 1 ...")
     ap.add_argument("--model")
     ap.add_argument('--ui', choices=('auto','tk','opencv'), default='auto',
@@ -985,7 +1031,7 @@ def main():
             print("[camera-pick] aborting startup — no stereo tracking started.")
             raise SystemExit(1)
         cfg = load_config(cfg_path)  # reload: the confirmed choice was persisted
-        print(f"[camera-pick] cameras confirmed: LEFT={choice.left} RIGHT={choice.right}")
+        print(f"[camera-pick] cameras confirmed: {choice.description}")
 
     run(args, cfg)
 

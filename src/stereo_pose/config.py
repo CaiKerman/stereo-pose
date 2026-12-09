@@ -15,8 +15,10 @@ from typing import Any, List, Optional
 
 DEFAULT_CONFIG: dict = {
     "camera": {
+        "mode": "dual",
         "left": 0,
         "right": 1,
+        "side_by_side": {"index": 0, "swap": False},
         "width": 1280,
         "height": 720,
         "fps": 30,
