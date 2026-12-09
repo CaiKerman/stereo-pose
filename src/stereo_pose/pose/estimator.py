@@ -22,11 +22,15 @@ class PoseEstimator:
             )
         try:
             from ultralytics import YOLO
-        except ImportError as e:
-            raise ImportError(
-                "ultralytics is required for live pose inference but is not installed. "
-                "Install the 'live' extra (pip install .[live]) or run offline tests."
-            ) from e
+        except ModuleNotFoundError as error:
+            # A transitive PyTorch dependency can fail inside Ultralytics.
+            # Report that original exception, rather than falsely claiming
+            # Ultralytics itself is not installed.
+            if error.name != "ultralytics":
+                raise
+            raise ModuleNotFoundError(
+                "Ultralytics is unavailable in the current Python runtime."
+            ) from error
 
         self.model = YOLO(str(model_path))
         self.device = device
@@ -42,9 +46,15 @@ class PoseEstimator:
         return results[0], results[1]
 
     @staticmethod
-    def best_person_keypoints(result):
+    def best_person(result):
+        """Return the best-scoring person's keypoints, confidence, chosen
+        index, and the total person detection count.
+
+        ``(keypoints_xy, keypoints_conf, chosen_index, detection_count)``;
+        ``(None, None, None, 0)`` when no person/keypoints are present.
+        """
         if result.keypoints is None or len(result.keypoints) == 0:
-            return None, None
+            return None, None, None, 0
 
         xy = result.keypoints.xy.cpu().numpy()
         conf = result.keypoints.conf
@@ -55,4 +65,9 @@ class PoseEstimator:
 
         scores = conf.mean(axis=1)
         i = int(np.argmax(scores))
-        return xy[i], conf[i]
+        return xy[i], conf[i], i, int(xy.shape[0])
+
+    @staticmethod
+    def best_person_keypoints(result):
+        xy, conf, _, _ = PoseEstimator.best_person(result)
+        return xy, conf

@@ -21,9 +21,48 @@ If two sources conflict, do not silently choose a new convention. Record the con
 - Never implement directly on `main`.
 - Read `CURRENT_TASK.md` and use exactly the task branch declared there.
 - Keep commits small and reviewable.
-- Push work to the task branch and create/update a pull request into `main`.
+- Push work to the exact existing task branch and PR declared in `CURRENT_TASK.md`; use its declared PR base. Target `main` only when that task explicitly declares it.
 - Do not merge your own PR unless the owner explicitly instructs you to do so.
 - Do not force-push shared reviewed history unless explicitly authorized.
+
+### Current Task005 owner-approved UI branch (2026-10-14 09:39)
+
+Use `feat/005-responsive-desktop-ui` from Task004 `b093e2d327b358c4571f5358d7e797930399774d`,
+with PR #8 (https://github.com/CaiKerman/stereo-pose/pull/8) to `fix/004-calibration-auto-capture`. Owner expressly requested
+interaction/display optimization and resizing. Historical GUI exclusions and
+Task004 branch rules are superseded for this task. Protect tested lower-level
+math/policy/data behavior; read CURRENT_TASK and Task005 instructions.
+No merge/retarget/rebase/force-push/deletion or main edits.
+
+### Current Task004 owner-approved repair branch (2026-10-13 09:42)
+
+Use `fix/004-calibration-auto-capture`, based on exact latest midpoint/startup
+commit `082ba5e41e9f3dae47e4d2bfc787a4877523868b`; new PR #7 targets
+`feat/003b-default-camera-midpoint`. The owner explicitly requested the P0
+automatic checkerboard capture repair, tests and submission. Existing PR
+#2/#3/#6 remain unchanged/unmerged. Read CURRENT_TASK.md and
+`docs/instructions/004_CALIBRATION_AUTO_CAPTURE.md`. No merge/retarget,
+force-push, rebase, branch deletion, triangulation/solver math change or P1/P2.
+
+### Historical Task003B branch exception (2026-10-12 21:15)
+
+Task003B uses new `feat/003b-default-camera-midpoint`, starting exactly from
+`cf408cdd252ae3f277e5d7b6cba48f7b31e7a899` of `trae/agent-c3dfMx`.
+The owner explicitly requested a separate branch for the default camera-midpoint
+coordinate feature. A new PR targets `trae/agent-c3dfMx`; original PR #2/#3
+remain unchanged. This supersedes the earlier no-new-branch rule for Task003B.
+Read `docs/instructions/003B_DEFAULT_CAMERA_MIDPOINT.md`; no merge/retarget,
+force-push, rebase or branch deletion is authorized.
+
+### Historical Task003A branch exception (2026-10-12)
+
+Task003A continues on existing `trae/agent-c3dfMx` / PR #3, whose base remains
+`feat/002-metric-validation-diagnostics` (PR #2). The owner explicitly chose
+this workflow. Older separate-branch proposals are superseded. Do not merge,
+retarget, force-push, rebase, delete branches, or create new branch/PR.
+At 2026-10-12 19:30 the owner additionally authorized GPT to complete this
+implementation after checking the other agent's delivery. That takeover is
+within this same branch/PR authorization; no new coding-approval gate applies.
 
 ## 2.1 Review feedback channel
 
@@ -65,9 +104,12 @@ Known physical constraints:
 
 - ordinary USB webcams may differ in frame rate, buffering, latency, and exposure timing;
 - stereo calibration must use spatially stable calibration targets;
-- current PoC coordinates are rectified-left-camera coordinates;
-- future world coordinates require ground `Z=0` and `+Z` upward;
-- final world X/Y direction is not yet defined.
+- legacy protocol coordinates are rectified-left-camera coordinates;
+- Task003B default live/CSV coordinates use the optical-center midpoint,
+  +X forward, +Y right-to-left, +Z upward assuming a level/upright rig. Relative
+  stereo geometry alone cannot establish absolute gravity; label this assumption;
+- Task003A full engineering/world registration uses an owner-defined origin and X/Y axes, with physically confirmed `+Z` upward; the chosen ground plane is `Z=0` when a ground frame is requested;
+- translation-only zero/reference mode preserves current axes and must not claim to establish gravity/world-up.
 
 ## 5. Offline-first rule
 
@@ -150,7 +192,7 @@ When implementation is ready:
 1. Ensure working tree is clean except intentional untracked runtime files.
 2. Run tests.
 3. Commit and push the task branch.
-4. Open/update a PR to `main`.
+4. Update the existing PR and preserve the base declared in `CURRENT_TASK.md`. Open a new PR only when the owner/current task explicitly authorizes one.
 5. Put the PR number/URL and head commit SHA into `REVIEW_FOR_OWNERS.md`.
 6. Stop. Do not merge unless instructed.
 
