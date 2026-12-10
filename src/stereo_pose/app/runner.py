@@ -33,22 +33,22 @@ from stereo_pose.capture.camera import SIDE_BY_SIDE, open_camera, read_side_by_s
 from stereo_pose.capture.live import LiveCapture
 from stereo_pose.config import load_config
 from stereo_pose.app.measurements import measure_frame, make_readout, append_readout
+from stereo_pose.app.measurement_settings import MeasurementSettings
 from stereo_pose.app.world_setup import run_world_setup
 from stereo_pose.app.desktop import create_display, focus_peaking
 from stereo_pose.app.presentation import tracking_view, calibration_view
 from stereo_pose.calibration.package import load_readout_registration, activate_calibration, file_sha256, read_bundle, validate_stereo_bundle, export_calibration_npz
 from stereo_pose.filtering import JointSmoother
 from stereo_pose.geometry import StereoTriangulator
-from stereo_pose.joints import JOINT_INDEX, resolve_joints
+from stereo_pose.joints import resolve_joints
 from stereo_pose.diagnostics.joint_diagnostics import format_diagnostic_summary
 from stereo_pose.diagnostics.snapshot import SnapshotPose, save_snapshot
-from stereo_pose.models import FilteredJoint3D, FrameDiagnostics, FrameTiming, JointQuality, PoseFrame
 from stereo_pose.outputs import build_publisher
 from stereo_pose.outputs.csv_recorder import CsvRecorder
 from stereo_pose.outputs.v1_message import to_v1_message
 from stereo_pose.persistence.workspace import ArtifactWorkspace
 from stereo_pose.pose import PoseEstimator, resolve_device
-from stereo_pose.quality import TemporalSpeedGate, aggregate_bucket, classify_joint
+from stereo_pose.quality import TemporalSpeedGate
 from stereo_pose.validation import (
     MetricValidationError,
     compute_metric_validation,
@@ -150,17 +150,11 @@ def inspect_npz_for_live_load(path, active_size, *, board, fps, camera_indexes):
         raise ValueError('请选择已经存在的 .npz 双目标定文件')
     bundle = read_bundle(candidate)
     validate_stereo_bundle(bundle)
-    if 'image_size' not in bundle:
-        raise ValueError('NPZ 缺少 image_size，无法核对双摄分辨率；请重新标定或选择包含尺寸信息的文件')
-    size = np.asarray(bundle['image_size']).reshape(-1)
-    if size.size != 2 or not np.all(np.isfinite(size)) or np.any(size <= 0) or np.any(size != np.round(size)):
-        raise ValueError('NPZ 中 image_size 无效，不能安全加载')
-    image_size = tuple(int(v) for v in size)
-    if image_size != tuple(active_size):
-        raise ValueError(
-            f'NPZ 标定分辨率 {image_size} 与当前双摄分辨率 {tuple(active_size)} 不一致；'
-            '拒绝加载。请使用匹配的原始摄像头分辨率或重新标定。'
-        )
+    if 'image_size' in bundle:
+        image_size = tuple(int(v) for v in np.asarray(bundle['image_size']).reshape(-1))
+        if image_size != tuple(active_size):
+            raise ValueError(f'运行标定尺寸 {image_size} 与当前双目画面 {tuple(active_size)} 不一致。'
+                             '请切回匹配的相机分辨率或重新标定。')
     tri = StereoTriangulator(candidate)
     registration, world_warnings = load_readout_registration(candidate, active_size)
     warnings = validate_calibration_compatibility(candidate, active_size, board, fps)
@@ -185,7 +179,7 @@ def _dataset_dialog(display, calibrator, workspace):
     chosen = display.choose_observation_file(folder)
     if chosen:
         calibrator.open_dataset(chosen)
-        display.notify(f'已加载棋盘观测：{calibrator.dataset.path}')
+        display.notify(f'已打开棋盘采样：{calibrator.dataset.path}')
 
 
 def _actual_fps(cap):
@@ -206,6 +200,7 @@ def _report_calibration_compatibility(calib_path, active_size, board, fps=None, 
     never deletes or rewrites the calibration — the operator decides whether
     the physical pairing is unchanged or a recalibration is needed.
     """
+    warnings = []
     try:
         warnings = validate_calibration_compatibility(calib_path, active_size, board, fps)
         for w in warnings:
@@ -213,14 +208,14 @@ def _report_calibration_compatibility(calib_path, active_size, board, fps=None, 
     except Exception as e:  # noqa: BLE001
         print(f"[warning] could not load calibration metadata for {calib_path}: {e}")
     if camera_indexes is None:
-        return
+        return warnings
     try:
         identity = camera_identity_warnings(calib_path, camera_indexes[0], camera_indexes[1])
     except Exception as e:  # noqa: BLE001
         print(f"[warning] could not check calibration camera identity for {calib_path}: {e}")
-        return
+        return warnings
     if not identity:
-        return
+        return warnings
     print("=" * 72)
     print("CALIBRATION / CAMERA PAIRING WARNING")
     for w in identity:
@@ -231,6 +226,7 @@ def _report_calibration_compatibility(calib_path, active_size, board, fps=None, 
     print("If the devices, their LEFT/RIGHT order, or the rig geometry changed,")
     print("recalibrate (C -> R). The saved calibration file was NOT modified.")
     print("=" * 72)
+    return [*warnings, *identity]
 
 
 def _run_metric_validation(triangulator, frame_l, frame_r, stereo_cfg, runtime_root, calib_path):
@@ -280,14 +276,18 @@ def _close_windows():
         pass
 
 
-def run(args, cfg):
+class CameraInputError(RuntimeError):
+    """Start or read failure that the desktop can recover from by reselecting."""
+
+
+def run(args, cfg, *, display=None):
     # Own resources before setup can fail, not only after the live loop starts.
     # ExitStack runs every remaining callback even if one close operation fails.
     with ExitStack() as resources:
-        return _run(args, cfg, resources)
+        return _run(args, cfg, resources, display)
 
 
-def _run(args, cfg, resources):
+def _run(args, cfg, resources, display):
     workspace = ArtifactWorkspace(cfg, args.config)
     workspace.configure(cfg)
     c = cfg["camera"]
@@ -298,6 +298,8 @@ def _run(args, cfg, resources):
     qcfg = cfg["quality"]
     scfg = cfg["smoothing"]
     o = cfg["output"]
+    if getattr(args, "quiet", False):
+        o = {**o, "console": False}
     r = cfg["runtime"]
     d = cfg.get("diagnostics", {})
 
@@ -331,10 +333,13 @@ def _run(args, cfg, resources):
     if cl.get("enabled", True):
         clean_cache()
 
-    device = resolve_device(p["device"])
     selected_joints = resolve_joints(o["joint_group"], o.get("joints") or None)
-    readout_joints = list(dict.fromkeys(["left_eye", "right_eye", "eye_midpoint"] +
+    recording_joints = list(dict.fromkeys(["left_eye", "right_eye", "eye_midpoint"] +
         resolve_joints(cfg["readout"]["joint_group"], cfg["readout"].get("joints") or None)))
+    configured_display_joints = cfg["readout"].get("display_joints")
+    display_joints = (recording_joints if configured_display_joints is None else
+                      list(dict.fromkeys(configured_display_joints)))
+    desktop_session = display is not None and display.native
     registration = None
     world_warnings = []
     active_artifact_sha = None
@@ -371,15 +376,29 @@ def _run(args, cfg, resources):
     requested_size = int(c["width"]), int(c["height"])
 
     resources.callback(_close_windows)
-    left = open_camera(camera_indexes[0], *requested_size, c["fps"], c["backend"],
-                       fourcc=fourcc, buffer_size=buffer_size)
-    resources.callback(left.release)
-    right = None
-    if sbs is None:
-        right = open_camera(camera_indexes[1], *requested_size, c["fps"], c["backend"],
-                            fourcc=fourcc, buffer_size=buffer_size)
-        resources.callback(right.release)
-    estimator = PoseEstimator(p["model"], device, p["detection_confidence"])
+    def open_input(index):
+        try:
+            camera = open_camera(index, *requested_size, c["fps"], c["backend"],
+                                 fourcc=fourcc, buffer_size=buffer_size)
+        except (RuntimeError, OSError, cv2.error) as error:
+            raise CameraInputError(f'无法打开相机 CAM {index}：{error}') from error
+        resources.callback(camera.release)
+        return camera
+
+    left = open_input(camera_indexes[0])
+    right = open_input(camera_indexes[1]) if sbs is None else None
+    device = p["device"]
+    estimator = None
+    pose_warning = ''
+
+    def load_estimator():
+        device = resolve_device(p["device"])
+        if desktop_session and not Path(p["model"]).is_file():
+            raise FileNotFoundError(f'找不到本地模型 {p["model"]}')
+        return device, PoseEstimator(p["model"], device, p["detection_confidence"])
+
+    if not desktop_session:
+        device, estimator = load_estimator()
     publisher = build_publisher(o)
     resources.callback(publisher.close)
     calibrator = RuntimeCalibration(s, cr)
@@ -393,11 +412,14 @@ def _run(args, cfg, resources):
     else:
         attempts = max(1, int(c.get("selection", {}).get("first_frame_attempts", 5)))
         for _ in range(attempts):
-            first_pair = read_side_by_side_pair(left, swap=swap)
+            try:
+                first_pair = read_side_by_side_pair(left, swap=swap)
+            except (RuntimeError, OSError, cv2.error) as error:
+                raise CameraInputError(f'无法读取模组 CAM {camera_indexes[0]}：{error}') from error
             if first_pair[0]:
                 break
         if not first_pair[0]:
-            raise RuntimeError(f"CAM {camera_indexes[0]} did not deliver a side-by-side frame")
+            raise CameraInputError(f"模组 CAM {camera_indexes[0]} 未提供可拆分的并排画面。")
         eye_height, eye_width = first_pair[1].shape[:2]
         active_size = (eye_width, eye_height)
         stream_size = first_pair[3]["stream_size"]
@@ -422,15 +444,14 @@ def _run(args, cfg, resources):
 
     current_modes = update_camera_context()
     settings_warnings, settings_mismatch = _camera_mode_issues(calib_path, current_modes)
-    if calib_path is not None:
-        _report_calibration_compatibility(
-            calib_path, active_size, (s["board_cols"], s["board_rows"]),
-            fps=float(c.get("fps")) if c.get("fps") else None,
-            camera_indexes=camera_indexes,
-        )
 
     if calib_path is not None:
         registration, world_warnings = load_readout_registration(calib_path, active_size)
+        compatibility_warnings = _report_calibration_compatibility(
+            calib_path, active_size, (s["board_cols"], s["board_rows"]),
+            fps=float(c["fps"]), camera_indexes=camera_indexes)
+        if desktop_session:
+            world_warnings.extend(compatibility_warnings)
         for warning in world_warnings: print("[world]", warning)
         if registration is not None:
             if registration['metadata'].get('mode') == 'camera_midpoint':
@@ -444,6 +465,7 @@ def _run(args, cfg, resources):
         beta=scfg.get("beta", 0.015),
         d_cutoff=scfg.get("d_cutoff", 1.0),
         reset_after_s=scfg.get("reset_after_s", 0.6),
+        window_s=scfg.get("window_s", 0.5),
     )
     speed_gate = TemporalSpeedGate(
         max_speed_mm_s=qcfg.get("max_joint_speed_mm_s", 6000.0),
@@ -451,7 +473,7 @@ def _run(args, cfg, resources):
     )
 
     print("\nStereo Pose 3D v1.2")
-    print(f"LEFT={camera_labels[0]} RIGHT={camera_labels[1]} DEVICE={device}")
+    print(f"LEFT={camera_labels[0]} RIGHT={camera_labels[1]}")
     print(f"Calibration={calib_path if calib_path else 'NONE'}")
     if sbs is None:
         print(
@@ -476,14 +498,22 @@ def _run(args, cfg, resources):
     recorder = CsvRecorder(cfg["recording"]["output_dir"], recording_root,
         sample_rate_hz=cfg["recording"]["sample_rate_hz"],
         include_candidates=cfg["recording"]["include_rejected_candidates"])
-    display = create_display(getattr(args, 'ui', 'auto'))
-    resources.callback(display.close)
+    if display is None:
+        display = create_display(getattr(args, 'ui', 'auto'))
+        resources.callback(display.close)
     realtime = getattr(display, "realtime_preview", False) is True
     def read_pair(index):
-        with camera_io:
-            if sbs is not None:
-                return read_side_by_side_pair(left, swap=swap)
-            return read_stereo_pair(left, right, alternate_order=alternate_grab, frame_index=index)
+        try:
+            with camera_io:
+                if sbs is not None:
+                    pair = read_side_by_side_pair(left, swap=swap)
+                else:
+                    pair = read_stereo_pair(left, right, alternate_order=alternate_grab, frame_index=index)
+        except (RuntimeError, OSError, cv2.error) as error:
+            raise CameraInputError(f'双目取流失败：{error}') from error
+        if not pair[0]:
+            raise CameraInputError('双目取流中断。检查连接后可重新扫描。')
+        return pair
 
     capture = None
     executor = None
@@ -494,8 +524,8 @@ def _run(args, cfg, resources):
     if realtime:
         capture = LiveCapture(read_pair, first_pair)
         first_pair = None
-        resources.callback(capture.close)
         executor = resources.enter_context(ThreadPoolExecutor(max_workers=1, thread_name_prefix="stereo-measure"))
+        resources.callback(capture.close)
     capture_index = -1
     pending_recording_path = workspace.pending_recording(cfg['recording']['output_dir'])
     validation_path = None
@@ -548,26 +578,40 @@ def _run(args, cfg, resources):
                 s.update(activate_calibration(args.config, saved))
             except (OSError, ValueError) as error:
                 print(f"[calibration] 已保存文件，启动选择更新失败：{error}")
-        display.notify(f'已保存标定：{saved.parent.name}')
+        display.notify(f'已保存运行标定：{saved}')
         print(f"[calibration] SAVED {saved}")
 
+    if desktop_session:
+        try:
+            device, estimator = work_with_preview(load_estimator)
+        except Exception as error:
+            pose_warning = f'人体识别不可用：{error}'
+            print('[pose]', pose_warning)
+
     def process_tracking(frame_id, left_frame, right_frame, timing, draw_overlay):
-        res_l, res_r = estimator.infer_pair(left_frame, right_frame)
-        pose_l = estimator.best_person(res_l)
-        pose_r = estimator.best_person(res_r)
+        images = None
+        if estimator is None:
+            pose_l = pose_r = (None, None, None, 0)
+        else:
+            res_l, res_r = estimator.infer_pair(left_frame, right_frame)
+            pose_l, pose_r = estimator.best_person(res_l), estimator.best_person(res_r)
+            if draw_overlay:
+                images = res_l.plot(), res_r.plot()
+        measured_joints = list(dict.fromkeys([*display_joints, *(recording_joints if recorder.active else [])]))
         frame, all_accepted, all_verdicts, geometries = measure_frame(
-            selected_joints=selected_joints, readout_joints=readout_joints,
+            selected_joints=selected_joints, readout_joints=measured_joints,
             triangulator=measurement_tri, points_left=pose_l[0], points_right=pose_r[0],
             conf_left=pose_l[1], conf_right=pose_r[1], kp_conf=kp_conf, qcfg=qcfg,
             speed_gate=speed_gate, smoother=smoother, t_s=t_filter_s,
             frame_index=frame_id, wall_timestamp_ns=wall_timestamp_ns,
             pair_timing=timing, calib_path=calib_path)
-        rows = make_readout(readout_joints, all_accepted, all_verdicts, geometries, measurement_registration)
+        row_inputs = (all_accepted, all_verdicts, geometries, measurement_registration)
+        rows = make_readout(display_joints, *row_inputs)
         publisher.publish(to_v1_message(frame))
-        recorder.sample(frame, rows)
+        if recorder.active:
+            recorder.sample(frame, make_readout(recording_joints, *row_inputs))
         if diagnostics_enabled and frame_id % diag_every == 0:
             print(format_diagnostic_summary(frame_id, frame.diagnostics))
-        images = (res_l.plot(), res_r.plot()) if draw_overlay else None
         return frame, rows, pose_l, pose_r, images
 
     prev_loop_ns = None
@@ -576,7 +620,7 @@ def _run(args, cfg, resources):
     measurement_period_ms = None
 
     try:
-        while True:
+        while not (realtime and display.closed):
             loop_ns = time.perf_counter_ns()
             if prev_loop_ns is not None:
                 cycle_ms = (loop_ns - prev_loop_ns) / 1e6
@@ -673,7 +717,7 @@ def _run(args, cfg, resources):
                             raise ValueError(f'至少需要 {calibrator.min_pairs} 对可信棋盘观测')
                         if options is not None and solving:
                             result = work_with_preview(lambda: calibrator.solve(options[0], stage=True, quality=qcfg), draw=live_raw)
-                            display.notify(f'已计算 {result["camera_model"]}。可继续比较，或点击「启用所选标定」。')
+                            display.notify(f'已计算 {MODEL_LABELS[result["camera_model"]]}。可继续比较，或点击「启用所选标定」。')
                             frame_index += 1
                             continue
                         if options is None:
@@ -689,12 +733,13 @@ def _run(args, cfg, resources):
                             inspect_npz_for_live_load(result['path'], active_size,
                                 board=(s['board_cols'], s['board_rows']), fps=float(c['fps']),
                                 camera_indexes=camera_indexes))
-                        if candidate_tri.image_size != sizes[1]:
+                        if candidate_tri.image_size is not None and candidate_tri.image_size != sizes[1]:
                             raise ValueError('右相机当前分辨率与候选 NPZ 不符')
                         device_warnings, device_mismatches = _camera_mode_issues(candidate_path, current_modes)
                         if device_mismatches:
                             raise ValueError('；'.join(device_mismatches))
-                        warnings = [*warnings, *device_warnings, '启用此标定会清除旧 W 对齐，需要重新设置 W。']
+                        warnings = [*warnings, *device_warnings]
+                        warnings.append('此方案使用默认相机中点。如需自定义轴向或原点，可重新设置「坐标与原点」。')
                         if 'mapping' in result:
                             for side in ('left', 'right'):
                                 invalid = result['mapping'][side]['invalid_grid_count']
@@ -731,21 +776,21 @@ def _run(args, cfg, resources):
                     result = calibrator.results.get((options[0], 0))
                     if result is not None:
                         try:
-                            name = display.choose_archive_name('保存所选标定', MODEL_LABELS[options[0]])
+                            name = display.choose_archive_name('保存所选运行标定', MODEL_LABELS[options[0]])
                             if name is not None:
                                 saved = workspace.save_calibration(result['path'], name)
-                                display.notify(f'已保存所选标定：{saved.parent.name}')
+                                display.notify(f'已保存运行标定：{saved}')
                         except (OSError, ValueError) as error:
                             display.notify(f'保存标定失败：{error}')
                 elif realtime and key in (ord('e'), ord('E')):
                     try:
-                        name = display.choose_archive_name('保存棋盘观测', '棋盘观测')
+                        name = display.choose_archive_name('保存棋盘采样', '棋盘采样')
                         if name is not None:
                             dataset = calibrator.freeze_observations()
                             folder = workspace.save_observations(dataset.path, name)
-                            display.notify(f'已保存棋盘观测：{folder.name}')
+                            display.notify(f'已保存棋盘采样：{folder / "棋盘观测.npz"}')
                     except (OSError, RuntimeError, ValueError) as error:
-                        display.notify(f'保存棋盘观测失败：{error}')
+                        display.notify(f'保存棋盘采样失败：{error}')
                 elif key in (ord("x"), ord("X")):
                     calibrator.discard()
                 elif key in (ord("c"), ord("C")):
@@ -831,10 +876,13 @@ def _run(args, cfg, resources):
                 rate_summary = fps_txt
 
             alarms = [*settings_warnings, *[f'标定失配，暂停可信 XYZ：{reason}' for reason in mismatch]]
+            if pose_warning:
+                alarms.append(pose_warning)
             if incompatible and not display.native:
                 alarms = ['! CALIBRATION MISMATCH: metric output disabled (see console)']
             if triangulator is None:
-                alarms.append("! no stereo calibration loaded (C -> R)")
+                alarms.append("请读取运行标定或进行双目标定。" if display.native else
+                              "! no stereo calibration loaded (C -> R)")
             if mean_epi is not None and mean_epi > 3.0:
                 alarms.append(f"! mean epipolar {mean_epi:.1f}px > 3px gate")
 
@@ -860,11 +908,18 @@ def _run(args, cfg, resources):
                 alarms=alarms,
             )
             if display.native:
+                details = [
+                    f'计算设备 {device}｜有效 {len(joints)}/{len(verdicts)}｜拒绝 {rej_total}',
+                    f'双目 RMS {rms} px｜极线误差 {epi_txt}｜重投影误差 {rep_txt}',
+                    f'主机抓取时差 {skew_txt}',
+                ]
+                if smoother.median_window_s:
+                    details.append(f'平滑窗口 {smoother.median_window_s:g} 秒 · 中位数')
                 key = display.show(pair=display_images, view=tracking_view(
                     readout_rows, measurement_registration, calibrated=measurement_tri is not None,
                     recording=recorder.active, record_status=recorder.status(), smoothing=smoother.enabled,
-                    cameras=camera_labels, fps=rate_summary, details=menu_lines,
-                    focus=focus, static=smoother.static and smoother.enabled,
+                    cameras=camera_labels, fps=rate_summary, details=details,
+                    focus=focus, static=smoother.static and smoother.enabled, window_s=smoother.window_s,
                     annotated=annotated_preview, recording_ready=pending_recording_path is not None and not recorder.active,
                     validation_ready=validation_path is not None,
                     warnings=alarms+world_warnings, calibration_file=calib_path,
@@ -876,6 +931,9 @@ def _run(args, cfg, resources):
 
             if recorder.active and key in map(ord, 'cCoOlLwWfFuU'):
                 pending_recording_path = recorder.path
+            if desktop_session and key == ord('z'):
+                recorder.stop('change_camera')
+                return 'select_cameras'
             if key in (ord("c"), ord("C")):
                 recorder.stop("enter_calibration")
                 current_modes = update_camera_context()
@@ -907,7 +965,7 @@ def _run(args, cfg, resources):
             elif key in (ord("k"), ord("K")):
                 if realtime and calib_path is not None:
                     try:
-                        name = display.choose_archive_name('保存当前标定', '双目标定')
+                        name = display.choose_archive_name('保存运行标定（含坐标与原点）', '双目标定')
                         if name is not None:
                             archive_calibration(name)
                     except (OSError, ValueError) as error:
@@ -950,13 +1008,13 @@ def _run(args, cfg, resources):
                                     camera_indexes=camera_indexes,
                                 )
                             )
-                            if sizes[1] != candidate_tri.image_size:
+                            if candidate_tri.image_size is not None and candidate_tri.image_size != sizes[1]:
                                 raise ValueError('右相机当前分辨率与候选 NPZ 不符')
                             device_warnings, device_mismatches = _camera_mode_issues(candidate_path, current_modes)
                             warnings = [*warnings, *device_warnings, *device_mismatches]
                             if registration is not None and registration['metadata'].get('mode') != 'camera_midpoint' and (
                                     candidate_reg is None or candidate_reg['metadata'].get('mode') == 'camera_midpoint'):
-                                warnings.append('切换后旧 W 对齐失配，需重新设置 W。')
+                                warnings.append('该档案使用默认相机中点。需要自定义原点或轴向时，请重新设置「坐标与原点」。')
                             if display.confirm_calibration_file(candidate_path, warnings):
                                 # Durable selection first; a validation or config write
                                 # failure leaves the running calibration untouched.
@@ -971,23 +1029,53 @@ def _run(args, cfg, resources):
                                 active_artifact_sha = candidate_sha
                                 smoother.reset()
                                 speed_gate.reset()
-                                display.notify(f'已加载并启用 NPZ：{candidate_path.name}')
+                                frame_name = candidate_reg['name'] if candidate_reg else '左相机坐标系'
+                                display.notify(f'已读取运行标定 · 当前坐标系：{frame_name} · {candidate_path}')
                                 print(f'[calibration] SELECTED NPZ: {candidate_path}; SHA-256={candidate_sha}')
                             else:
                                 display.notify('已取消切换 NPZ；当前标定未改变。')
                     except Exception as error:
                         display.notify(f'加载 NPZ 失败，原标定保持不变：{error}')
                         print('[calibration] NPZ load rejected; previous calibration retained:', error)
+            elif desktop_session and key == ord('='):
+                settings = display.edit_measurement_settings(
+                    display_joints, recording_joints, smoother.enabled, smoother.window_s)
+                if settings is not None:
+                    display_joints = settings.display_joints
+                    if (settings.smoothing_enabled != smoother.enabled or
+                            settings.window_s != smoother.window_s or smoother.static):
+                        if recorder.active:
+                            pending_recording_path = recorder.stop('filter_changed')
+                        smoother.static = False
+                        smoother.set_enabled(settings.smoothing_enabled)
+                        smoother.window_s = settings.window_s
+                        smoother.reset()
+                    cfg['readout']['display_joints'] = display_joints
+                    scfg.update(enabled=smoother.enabled, window_s=smoother.window_s)
+                    try:
+                        settings.save(args.config)
+                    except (OSError, ValueError, TypeError, AttributeError) as error:
+                        display.notify(f'设置已应用到本次运行，写入配置失败：{error}')
+                    else:
+                        display.notify('测量设置已保存并应用。')
             elif key in (ord("f"), ord("F")):
                 recorder.stop("filter_changed")
                 enabled = smoother.toggle()
                 smoother.reset()
                 speed_gate.reset()
-                print(f"[filter] One Euro smoothing {'ON' if enabled else 'OFF'}")
+                if desktop_session:
+                    scfg['enabled'] = enabled
+                    try:
+                        MeasurementSettings(display_joints, enabled, smoother.window_s).save(args.config)
+                    except (OSError, ValueError, TypeError, AttributeError) as error:
+                        display.notify(f'本次运行的平滑开关已更新，写入配置失败：{error}')
+                print(f"[filter] smoothing {'ON' if enabled else 'OFF'}")
             elif key in (ord('u'), ord('U')):
                 recorder.stop("filter_changed")
-                display.notify('静态取点：过去 1 秒坐标中位数' if smoother.toggle_static() else
-                               '实时取值：自适应平滑')
+                if smoother.toggle_static():
+                    display.notify('静态取点：过去 1 秒坐标中位数')
+                else:
+                    display.notify('已恢复实时取值。')
             elif key in (ord('n'), ord('N')):
                 focus = display.toggle_focus() if realtime else not focus
                 display.notify('峰值对焦已开启' if focus else '峰值对焦已关闭')
@@ -1048,7 +1136,7 @@ def _run(args, cfg, resources):
                             registration, world_warnings = load_readout_registration(new_path, active_size)
                             smoother.reset()
                             speed_gate.reset()
-                            display.notify(f'已保存并启用坐标系：{registration["name"] if registration else new_path}')
+                            display.notify(f'坐标系已保存 · {registration["name"] if registration else "—"} · {new_path}。下次启动自动恢复。')
                     except Exception as e:
                         display.notify(f'坐标设置失败，原标定保持不变：{e}')
                         print("[world] setup failed; previous active retained:", e)
@@ -1079,7 +1167,7 @@ def _run(args, cfg, resources):
                             "actual_image_size_right": [fr.shape[1], fr.shape[0]],
                             "timing_note": "host timing only; not sensor exposure timestamps",
                             "quality": dict(qcfg), "filtering": {**scfg, **frame.filtering},
-                            "selected_joints": list(readout_joints), "pose": dict(p)})
+                            "selected_joints": list(recording_joints), "pose": dict(p)})
                         print(f"[recording] STARTED at {cfg['recording']['sample_rate_hz']:g}Hz (export sampling) -> {path}")
                     except Exception as e:
                         display.notify(f'录制启动失败：{e}')
@@ -1098,6 +1186,8 @@ def _run(args, cfg, resources):
                         if current_report:
                             validation_path = current_report
                             display.notify('棋盘尺寸报告已生成，可从高级工具保存。')
+                        else:
+                            display.notify('未能生成棋盘尺寸报告。请让完整棋盘同时出现在左右画面中。')
                     except OSError as error:
                         display.notify(f'棋盘尺寸报告写入失败：{error}')
             elif key in (ord("m"), ord("M")):
@@ -1174,6 +1264,59 @@ def should_pick_cameras(args) -> bool:
     return True
 
 
+def launch_application(args, cfg, *, pick_cameras):
+    """Own one operator window across camera selection and measurement sessions."""
+    from stereo_pose.capture.selection import run_camera_selection, save_camera_choice
+
+    display = create_display(args.ui)
+    try:
+        if not display.native:
+            if pick_cameras:
+                try:
+                    choice = run_camera_selection(args.config)
+                except Exception as error:
+                    print(f'[camera-pick] {error}')
+                    raise SystemExit(1) from error
+                if choice is None:
+                    raise SystemExit(1)
+                cfg = load_config(args.config)
+            return run(args, cfg, display=display)
+
+        notice = ''
+        while not display.closed:
+            if pick_cameras:
+                choice = display.choose_cameras(cfg['camera'], notice)
+                if choice is None:
+                    return
+                try:
+                    save_camera_choice(args.config, choice.left, choice.right, mode=choice.mode, swap=choice.swap)
+                except (OSError, ValueError, TypeError) as error:
+                    display.notify(f'本次运行使用所选相机，但无法保存到配置：{error}')
+                camera = cfg['camera']
+                camera['mode'] = choice.mode
+                if choice.mode == SIDE_BY_SIDE:
+                    camera['side_by_side'].update(index=choice.left, swap=choice.swap)
+                else:
+                    camera.update(left=choice.left, right=choice.right)
+                print(f'[camera-pick] {choice.description}')
+            display.show_starting()
+            if display.closed:
+                return
+            try:
+                if run(args, cfg, display=display) != 'select_cameras':
+                    return
+                notice = ''
+            except CameraInputError as error:
+                notice = str(error)
+                print(f'[capture] {notice}')
+            pick_cameras = True
+            # Explicit CLI camera overrides describe the first run. Once the
+            # operator selects a new pair, use that selection.
+            args.left_cam = args.right_cam = None
+    finally:
+        display.close()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Stereo camera real-time 3D pose tracker")
     ap.add_argument("--config", default="config.json")
@@ -1195,25 +1338,10 @@ def main():
     cfg_path = Path(args.config)
     cfg = load_config(cfg_path if cfg_path.exists() else None)
 
-    if getattr(args, "camera_pick", False) and not should_pick_cameras(args):
+    pick_cameras = should_pick_cameras(args)
+    if args.camera_pick and not pick_cameras:
         print("[camera-pick] explicit --left-cam/--right-cam given; skipping interactive selection")
-    elif should_pick_cameras(args):
-        from stereo_pose.capture.selection import run_camera_selection
-
-        try:
-            choice = run_camera_selection(cfg_path)
-        except Exception as e:  # noqa: BLE001 — surface, then fail closed
-            print(f"[camera-pick] camera selection failed: {e}")
-            print("[camera-pick] aborting startup — no stereo tracking started.")
-            raise SystemExit(1)
-        if choice is None:
-            print("[camera-pick] camera selection cancelled or could not be saved.")
-            print("[camera-pick] aborting startup — no stereo tracking started.")
-            raise SystemExit(1)
-        cfg = load_config(cfg_path)  # reload: the confirmed choice was persisted
-        print(f"[camera-pick] cameras confirmed: {choice.description}")
-
-    run(args, cfg)
+    launch_application(args, cfg, pick_cameras=pick_cameras)
 
 
 if __name__ == "__main__":

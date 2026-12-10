@@ -1,9 +1,4 @@
-"""Optional Tk presentation. Buttons return original keys to the unchanged handlers.
-
-No camera/inference/triangulation, no file persistence, and no background thread.
-The existing processing loop owns events and resources; a missing Tk falls back
-to HighGUI. Only resized COPIES reach the display, never the measurement input.
-"""
+"""Tk desktop shell and resizable OpenCV compatibility display."""
 from __future__ import annotations
 
 import base64
@@ -19,33 +14,26 @@ import cv2
 from stereo_pose.app.presentation import PendingAction, fit_size, initial_size
 
 
-HELP = '''日常使用
-1. 选择同一对物理摄像头，保持安装位置不变。
-2. 已有有效双目标定时，可直接读取坐标。
-3. 「坐标与原点」设置你自己的零点和轴向。
-4. T 开始或停止录制，E 将最后一次录制保存到用户数据。
-5. K 保存当前标定，I 打开用户数据。N 开关左右画面的峰值对焦。
+HELP = '''相机与实时测量
+选择两台独立相机或一台并排双目模组。遮住一侧镜头，核对左右预览。
+使用「程序 → 更换相机」返回设备选择。拖动画面与下方表格之间的分隔条可调整比例。
+「测量设置 → 测量点与平滑」可设置坐标表项目和时间窗口。默认使用过去 0.5 秒有效坐标的中位数。
+只有状态为「有效」的坐标可用于测量。双眼中点取两个眼点的几何中点。
 
 双目标定
-完整棋盘必须同时出现在左右画面中。每换一个明显不同的姿态，保持静止，程序自动采样。
-同一姿态不重复采样。手动采样仍要求双目识别和面积合格。
-样本数够用后，选择投影模型并按 R 计算，按 A 启用。三个模型可反复使用同一批数据。
-覆盖评分不是精度保证。返回测量不会替换已有标定。
+让完整棋盘同时出现在左右画面中。每换一个明显不同的姿态，保持静止，程序自动采样。
+「打开棋盘采样」和「保存棋盘采样」用于保留角点观测，之后可用同一批数据比较投影模型。
+选择投影模型并点击「计算所选方案」，然后「启用所选标定」。标定内的「返回测量」回到测量页。
 
 坐标与原点
 「只改原点」使用一个图码参考点，保持现有轴向。
-「完整坐标系」至少三个不共线、具有实测 XYZ 的图码特征点；推荐更多分散的点。
-世界设置冻结当前图像。图码不完整时取消、摆好，再进入。
-默认 +Z 向上依赖相机水平正立安装；零点平移不能建立重力方向。
+「完整坐标系」至少使用三个不共线、具有实测 XYZ 的图码特征点。
+坐标设置会冻结当前左右画面。「保存坐标系并启用」把双目标定、原点和轴向一起存入用户数据。
+下次启动会恢复上次启用的文件。也可从测量页「读取运行标定」选择另一份档案。
+默认相机中点的 +Z 向上依赖相机水平正立安装。
 
-窗口与快捷键
-拖动边框或最大化；拖动画面与数据之间的分隔条调整比例。窄窗口左右画面自动上下排列。
-坐标表和诊断区都可滚动。只有「有效」坐标可当测量值；候选和缺失显示 —。
-旧快捷键全部保留：C 标定，W 坐标，T 录制，F 平滑，M 详情，S 快照，P 保留标定，
-D 终端诊断，V 棋盘检查，G 清理，Q / Esc 退出。
-B 记录设备设置，O 打开棋盘数据，H 切换矫正预览，Y 切换实时画面与识别叠加。
-U 使用静态取点的 1 秒中位数。标定内 SPACE 采样，R 求解，A 启用，E 保存观测，X 丢弃。
-双眼中点是检测眼点的中点，不是注视点；显示一位小数不等于毫米级准确度。
+录制
+在测量页开始、停止录制后，点击「保存录制」将本次坐标记录存入用户数据。
 '''
 
 
@@ -224,6 +212,11 @@ class ImagePair:
         bounds = (label.winfo_width(), label.winfo_height())
         if min(bounds) < 2:
             return
+        if image is None:
+            label.configure(image='')
+            self.photos[index] = None
+            self.rendered_bounds[index] = bounds
+            return
         size = fit_size((image.shape[1], image.shape[0]), bounds)
         scaled = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
         if self.peaking:
@@ -282,7 +275,8 @@ class DesktopDisplay:
         self.mode = None
         self._preview_split_initialized = False
         self.button_signature = None
-        self.buttons=[]
+        self.menu_signature = None
+        self.buttons = []
         style=ttk.Style(self.root)
         if 'clam' in style.theme_names():style.theme_use('clam')
         self.root.configure(background='#eef3f9')
@@ -297,8 +291,13 @@ class DesktopDisplay:
         style.map('TNotebook.Tab',background=[('selected','#ffffff')])
         style.configure('Title.TLabel',font=self.heading_font)
         style.configure('Treeview',rowheight=int(self.root.winfo_fpixels('1p')*22))
-        self.root.columnconfigure(0,weight=1);self.root.rowconfigure(3,weight=1)
-        self.header=ttk.Frame(self.root,padding=(16,10))
+        self.root.columnconfigure(0, weight=1)
+        self.root.rowconfigure(0, weight=1)
+        self.dashboard = ttk.Frame(self.root)
+        self.dashboard.grid(row=0, column=0, sticky='nsew')
+        self.dashboard.columnconfigure(0, weight=1)
+        self.dashboard.rowconfigure(3, weight=1)
+        self.header=ttk.Frame(self.dashboard,padding=(16,10))
         self.header.grid(row=0,column=0,sticky='ew');self.header.columnconfigure(0,weight=1)
         self.title=ttk.Label(self.header,style='Title.TLabel');self.title.grid(row=0,column=0,sticky='w')
         self.summary=ttk.Label(self.header);self.summary.grid(row=1,column=0,sticky='w',pady=(4,0))
@@ -319,11 +318,11 @@ class DesktopDisplay:
             box.grid(row=0, column=column * 2 + 1, padx=(0, 8))
             box.current(0)
         self.projection_bar.grid_remove()
-        self.toolbar=ttk.Frame(self.root,padding=(12,0));self.toolbar.grid(row=1,column=0,sticky='ew')
+        self.toolbar=ttk.Frame(self.dashboard,padding=(12,0));self.toolbar.grid(row=1,column=0,sticky='ew')
         self.toolbar.bind('<Configure>',self._wrap_buttons)
-        self.info=ttk.Label(self.root,padding=(16,8),wraplength=900,justify='left')
+        self.info=ttk.Label(self.dashboard,padding=(16,8),wraplength=900,justify='left')
         self.info.grid(row=2,column=0,sticky='ew')
-        self.panes=ttk.Panedwindow(self.root,orient='vertical')
+        self.panes=ttk.Panedwindow(self.dashboard,orient='vertical')
         self.panes.grid(row=3,column=0,sticky='nsew',padx=12)
         self.pair=ImagePair(self.panes,tk,ttk);self.panes.add(self.pair.frame,weight=3)
         self.tabs=ttk.Notebook(self.panes);self.panes.add(self.tabs,weight=2)
@@ -352,7 +351,7 @@ class DesktopDisplay:
         from tkinter import font
         self.status_font = font.nametofont('TkDefaultFont', root=self.root)
         bottom_height = self.status_font.metrics('linespace') + round(16 * self.scale)
-        self.bottom = ttk.Frame(self.root, height=bottom_height, padding=(16, 0))
+        self.bottom = ttk.Frame(self.dashboard, height=bottom_height, padding=(16, 0))
         self.bottom.grid(row=4, column=0, sticky='ew')
         self.bottom.grid_propagate(False)
         self.bottom.columnconfigure(0, weight=1)
@@ -362,12 +361,18 @@ class DesktopDisplay:
         self.status.bind('<Configure>', self._refresh_status)
         self.progress = ttk.Progressbar(self.bottom, maximum=100, length=140)
         self.progress.grid(row=0, column=1, padx=(8, 0))
-        self.menu=tk.Menu(self.root);self.advanced=tk.Menu(self.menu,tearoff=False)
-        self.menu.add_cascade(label='高级工具',menu=self.advanced)
-        self.menu.add_command(label='使用帮助',command=lambda:self.tabs.select(2))
+        self.menu = tk.Menu(self.root)
+        self.program = tk.Menu(self.menu, tearoff=False)
+        self.settings = tk.Menu(self.menu, tearoff=False)
+        self.advanced = tk.Menu(self.menu, tearoff=False)
+        self.program.add_command(label='更换相机', state='disabled', command=lambda: self.pending.offer(ord('z')))
+        self.program.add_command(label='退出软件', command=self._request_close)
+        self.menu.add_cascade(label='程序', menu=self.program)
+        self.menu.add_cascade(label='测量设置', menu=self.settings, state='disabled')
+        self.menu.add_cascade(label='高级工具', menu=self.advanced, state='disabled')
+        self.menu.add_command(label='使用帮助', command=lambda: self.tabs.select(2), state='disabled')
         self.root.configure(menu=self.menu)
-        self.root.bind('<Configure>',self._wrap_info)
-        self.root.bind('<KeyPress>',self._keyboard)
+        self.root.bind('<Configure>', self._wrap_info)
         self.root.update_idletasks()
         # Initial sash placement is deferred until the first real frame: Tk can
         # replace an eager sash position during native window layout.
@@ -391,7 +396,55 @@ class DesktopDisplay:
             pass
 
     def _request_close(self):
-        self.closed=True
+        self.closed = True
+        self.root.withdraw()
+
+    def open_page(self):
+        self.pending.configure('operator_page', [])
+        self.program.entryconfigure(0, state='disabled')
+        for entry in ('测量设置', '高级工具', '使用帮助'):
+            self.menu.entryconfigure(entry, state='disabled')
+        self.dashboard.grid_remove()
+        page = self.ttk.Frame(self.root, padding=16)
+        page.grid(row=0, column=0, sticky='nsew')
+        return page
+
+    def close_page(self, page):
+        page.destroy()
+        self.dashboard.grid()
+
+    def choose_cameras(self, camera, notice=''):
+        from stereo_pose.app.camera_page import CameraPage
+
+        picker = CameraPage(self, camera, notice)
+        try:
+            return picker.run()
+        finally:
+            self.close_page(picker.frame)
+
+    def show_starting(self):
+        self.pending.configure('starting', [])
+        self.title.configure(text='正在启动实时测量')
+        self.summary.configure(text='正在连接相机并加载人体姿态模型…')
+        self.info.configure(text='')
+        self.frame_label.configure(text='')
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.projection_bar.grid_remove()
+        self.pair.render((None, None))
+        self._preview_index = None
+        self.preview_age_ms = None
+        self.pair.peaking = False
+        self.progress.grid_remove()
+        self._status_summary = ''
+        self._refresh_status()
+        self._actions({'actions': [], 'extra_actions': []})
+        self.pump_preview(None, draw=False)
+
+    def edit_measurement_settings(self, selected, defaults, enabled, window_s):
+        from stereo_pose.app.measurement_settings import edit_measurement_settings
+
+        return edit_measurement_settings(self, selected, defaults, enabled, window_s)
 
     def _wrap_info(self,event=None):
         width=max(200,self.root.winfo_width()-40)
@@ -407,19 +460,10 @@ class DesktopDisplay:
             button.grid(row=row,column=col,sticky='w',padx=4,pady=3)
             x+=width;col+=1
 
-    def _keyboard(self,event):
-        # Entry widgets are used by the modal world dialog; never steal typing.
-        widget_class=event.widget.winfo_class()
-        if widget_class in ('Entry','TEntry','TCombobox') or (widget_class=='Text' and str(event.widget['state'])!='disabled'):
-            return
-        if event.keysym=='Escape':key=27
-        elif event.char and len(event.char)==1:key=ord(event.char.lower())
-        else:return
-        if key in map(ord,'clkwtfmgpdvsqrxabjohenuyi') or key in (27,ord(' ')):
-            self.pending.offer(key,keyboard=True)
-            return 'break'
-
     def _command(self,key):
+        if key == ord('q'):
+            self._request_close()
+            return
         if key==ord('m'):
             self.tabs.select(1)
         if key==ord('x'):
@@ -427,26 +471,39 @@ class DesktopDisplay:
             if not messagebox.askyesno('丢弃本次采样','确认丢弃当前采集会话的图片和样本？已有标定文件不受影响。',parent=self.root):return
         self.pending.offer(key)
 
-    def _actions(self,view):
-        actions=view['actions']
-        signature=tuple((a.key,a.label,a.enabled) for a in actions)
-        if signature!=self.button_signature:
-            for button in self.buttons:button.destroy()
-            self.buttons=[]
-            for action in actions:
-                button=self.ttk.Button(self.toolbar,text=action.label,
-                    style='Accent.TButton' if action.key in (ord('w'),ord('r')) else 'TButton',
-                    command=lambda k=action.key:self._command(k))
-                button.configure(state='normal' if action.enabled else 'disabled');self.buttons.append(button)
-            self.button_signature=signature;self._wrap_buttons()
-        self.advanced.delete(0,'end')
-        for action in view['extra_actions']:
-            self.advanced.add_command(label=action.label,state='normal' if action.enabled else 'disabled',
-                command=lambda k=action.key:self.pending.offer(k))
+    def _actions(self, view):
+        actions = view['actions']
+        signature = tuple((a.key, a.label, a.enabled) for a in actions)
+        if signature != self.button_signature:
+            if self.button_signature is None or [a.key for a in actions] != [old[0] for old in self.button_signature]:
+                for button in self.buttons:
+                    button.destroy()
+                self.buttons = [
+                    self.ttk.Button(self.toolbar, style='Accent.TButton' if action.key in (ord('w'), ord('r')) else 'TButton',
+                                    command=lambda key=action.key: self._command(key))
+                    for action in actions
+                ]
+            for action, button in zip(actions, self.buttons):
+                button.configure(text=action.label, state='normal' if action.enabled else 'disabled')
+            self.button_signature = signature
+            self._wrap_buttons()
+        advanced = tuple(view['extra_actions'])
+        settings = tuple(view.get('setting_actions', ()))
+        if (advanced, settings) != self.menu_signature:
+            for menu, menu_actions in ((self.advanced, advanced), (self.settings, settings)):
+                menu.delete(0, 'end')
+                for action in menu_actions:
+                    menu.add_command(label=action.label, state='normal' if action.enabled else 'disabled',
+                                     command=lambda key=action.key: self._command(key))
+            self.menu_signature = advanced, settings
+        self.program.entryconfigure(0, state='normal' if view.get('mode') == 'tracking' else 'disabled')
+        for entry, available in (('测量设置', settings), ('高级工具', advanced), ('使用帮助', view.get('mode'))):
+            self.menu.entryconfigure(entry, state='normal' if available else 'disabled')
 
     def show(self,canvas=None,*,pair,view):
         if self.closed:return ord('q')
-        self.pending.configure(view['mode'],view['actions']+view['extra_actions'])
+        self.pending.configure(view['mode'], [*view['actions'], *view['extra_actions'],
+                                              *view.get('setting_actions', ()), *view.get('program_actions', ())])
         self._actions(view)
         if view['mode']!=self.mode:
             self.mode=view['mode'];self.tabs.select(0)
@@ -537,40 +594,48 @@ class DesktopDisplay:
     def choose_observation_file(self, initialdir):
         from tkinter import filedialog
         return filedialog.askopenfilename(parent=self.root, initialdir=str(initialdir),
-            title='选择已采集的 observations.npz', filetypes=[('棋盘观测数据', '*.npz')])
+            title='打开棋盘采样以重新计算标定',
+            filetypes=[('棋盘采样档案', ('棋盘观测.npz', 'observations.npz')), ('所有 NPZ 档案', '*.npz')])
 
     def edit_camera_settings(self, modes):
         from stereo_pose.calibration.camera_settings import MANUAL_FIELDS
-        modal = self.tk.Toplevel(self.root)
-        modal.title('相机输出设置')
-        modal.transient(self.root)
-        frame = self.ttk.Frame(modal, padding=14)
-        frame.grid(sticky='nsew')
+        frame = self.open_page()
+        self.ttk.Label(frame, text='相机输出设置', style='Title.TLabel').grid(row=0, column=0, columnspan=3, sticky='w')
         self.ttk.Label(frame, text='请在相机本机核对。无法确认的字段留空。').grid(
-            row=0, column=0, columnspan=3, sticky='w')
+            row=1, column=0, columnspan=3, sticky='w', pady=(4, 8))
         fields = {}
         inputs = (('left', '双目模组'),) if 'side_by_side' in modes else (('left', '左相机'), ('right', '右相机'))
         for col, (side, label) in enumerate(inputs, 1):
             mode = modes[side]
-            self.ttk.Label(frame, text=f'{label} #{mode["index"]}｜{mode["reported_size"]}').grid(row=1, column=col)
+            self.ttk.Label(frame, text=f'{label} #{mode["index"]}｜{mode["reported_size"]}').grid(row=2, column=col)
             fields[str(mode['index'])] = entries = {}
-            for row, key in enumerate(MANUAL_FIELDS, 2):
+            for row, key in enumerate(MANUAL_FIELDS, 3):
                 variable = self.tk.StringVar(value=mode['operator_confirmed'][key] or '')
                 self.ttk.Entry(frame, textvariable=variable, width=22).grid(row=row, column=col, pady=2)
                 entries[key] = variable
-        for row, label in enumerate(('设备标识', 'Webcam FOV 档', 'EIS 状态', '固件版本', '成像模式'), 2):
+        for row, label in enumerate(('设备标识', 'Webcam FOV 档', 'EIS 状态', '固件版本', '成像模式'), 3):
             self.ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8))
-        result = {}
+        result = None
+        finished = False
+
         def save():
-            result.update({i: {k: v.get().strip() for k, v in entries.items()}
-                           for i, entries in fields.items()})
-            modal.destroy()
-        self.ttk.Button(frame, text='保存记录', command=save).grid(row=7, column=1, pady=(8, 0))
-        self.ttk.Button(frame, text='取消', command=modal.destroy).grid(row=7, column=2, pady=(8, 0))
-        modal.wait_visibility()
-        modal.grab_set()
-        self.root.wait_window(modal)
-        return result or None
+            nonlocal result, finished
+            result = {i: {k: v.get().strip() for k, v in entries.items()} for i, entries in fields.items()}
+            finished = True
+
+        def cancel():
+            nonlocal finished
+            finished = True
+
+        self.ttk.Button(frame, text='保存记录', command=save).grid(row=8, column=1, pady=(8, 0))
+        self.ttk.Button(frame, text='返回测量', command=cancel).grid(row=8, column=2, pady=(8, 0))
+        try:
+            while not finished and not self.closed:
+                self.pump_preview(None, draw=False)
+                time.sleep(.012)
+            return result
+        finally:
+            self.close_page(frame)
 
     def save_calibration_file(self, current):
         """Choose a location for a byte-identical backup of the active NPZ."""
@@ -578,11 +643,11 @@ class DesktopDisplay:
         p=Path(current)
         picked=filedialog.asksaveasfilename(
             parent=self.root,
-            title='另存当前完整标定 NPZ（不会切换正在使用的文件）',
+            title='另存运行标定（含已设置的坐标系与原点）',
             initialdir=str(p.parent),
             initialfile=p.stem+'_backup.npz',
             defaultextension='.npz',
-            filetypes=[('标定文件 NPZ','*.npz')],
+            filetypes=[('运行标定档案', '*.npz')],
         )
         return picked or None
 
@@ -599,9 +664,9 @@ class DesktopDisplay:
         from tkinter import filedialog
         picked = filedialog.askopenfilename(
             parent=self.root,
-            title='选择上次保存的双目标定 NPZ 文件',
+            title='读取运行标定（同时恢复档案内的坐标系与原点）',
             initialdir=str(initialdir or Path.cwd()),
-            filetypes=[('标定文件 NPZ', '*.npz'), ('所有文件', '*.*')],
+            filetypes=[('标定档案', '双目标定.npz'), ('所有 NPZ 档案', '*.npz')],
         )
         return picked or None
 
@@ -637,7 +702,7 @@ def create_display(mode='auto'):
         display=DesktopDisplay.__new__(DesktopDisplay)
         try:
             DesktopDisplay.__init__(display)
-            print('[ui] 中文桌面界面已启用；窗口可缩放，操作按钮与原快捷键等价。')
+            print('[ui] 中文桌面界面已启用。')
             return display
         except Exception as error:
             if hasattr(display,'root'):

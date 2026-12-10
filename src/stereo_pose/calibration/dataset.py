@@ -64,6 +64,8 @@ def save_observations(session, obj, left, raw_right, aligned_right, alignment, s
 def load_observations(path):
     path = Path(path).resolve()
     b = read_bundle(path)
+    if {'K1', 'K2', 'P1', 'P2'}.issubset(b):
+        raise ValueError('这是运行标定档案。可在测量页用「读取运行标定」启用其中的双目标定与坐标系。')
     m = json.loads(str(b['metadata_json'].item()))
     if m['version'] != 1 or not re.fullmatch(r'session_[A-Za-z0-9_]+', m['dataset_id']):
         raise ValueError('unsupported observation dataset version')

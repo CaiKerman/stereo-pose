@@ -58,11 +58,11 @@ class TestDisplayContract(unittest.TestCase):
         queue.offer(ord('c'));queue.offer(ord('c'));self.assertEqual(queue.take(),ord('c'))
         self.assertEqual(queue.take(),255)
 
-    def test_stale_click_cannot_cross_modes_but_keyboard_semantics_retained(self):
+    def test_stale_click_cannot_cross_modes_and_disabled_action_stays_disabled(self):
         queue=PendingAction();queue.configure('tracking',[Action(ord('c'),'cal')]);queue.offer(ord('c'))
         queue.configure('calibration',[Action(ord('r'),'solve',False)])
         self.assertEqual(queue.take(),255)
-        queue.offer(ord('r'),keyboard=True);self.assertEqual(queue.take(),ord('r'))
+        queue.offer(ord('r'));self.assertEqual(queue.take(),255)
 
     def test_candidate_and_missing_never_render_as_accepted_coordinates(self):
         rows=[{'joint':'left_eye','status':s,'reason':'test','world_filtered_mm':[1,2,3],
@@ -95,6 +95,8 @@ class TestDisplayContract(unittest.TestCase):
         actions={a.key:a for a in view['actions']}
         self.assertFalse(actions[ord('w')].enabled);self.assertFalse(actions[ord('t')].enabled)
         self.assertTrue(actions[ord('c')].enabled)
+        self.assertEqual(actions[ord('q')].label, '退出软件')
+        self.assertTrue(any(action.key == ord('=') for action in view['setting_actions']))
 
     def test_calibration_data_shortage_is_not_called_movement(self):
         cal=SimpleNamespace(current={'capture_reason':'insufficient_observations','valid':True,'good_area':True},
@@ -104,6 +106,8 @@ class TestDisplayContract(unittest.TestCase):
         self.assertIn('积累有效检测',view['hint']);self.assertNotIn('移动',view['hint'])
         actions={a.key:a for a in view['actions']}
         self.assertTrue(actions[ord(' ')].enabled);self.assertFalse(actions[ord('r')].enabled)
+        self.assertEqual(actions[ord('c')].label, '返回测量')
+        self.assertNotIn(ord('q'), actions)
 
     def test_missing_tk_falls_back_without_crashing_pipeline(self):
         with patch('stereo_pose.app.desktop.desktop_available',return_value=True),patch('stereo_pose.app.desktop.DesktopDisplay.__init__',side_effect=ImportError('no Tk')):

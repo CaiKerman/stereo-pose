@@ -207,6 +207,7 @@ def discover_cameras(
     release_fn: Callable[[object], None],
     first_frame_attempts: int = 5,
     log: Optional[Callable[[str], None]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> CameraProbeResult:
     """Probe indexes ``0..probe_max_index``; keep only frame-delivering cameras.
 
@@ -220,6 +221,8 @@ def discover_cameras(
     result = CameraProbeResult()
     attempts = max(1, int(first_frame_attempts))
     for idx in range(int(probe_max_index) + 1):
+        if cancelled is not None and cancelled():
+            break
         cap = None
         try:
             cap = open_fn(idx)
@@ -447,6 +450,12 @@ def save_camera_choice(config_path, left: int, right: int, *, mode="dual", swap=
         raise
 
 
+def open_probe_camera(index, camera):
+    """Use the same capture settings for discovery and the chosen live input."""
+    return open_camera(index, camera['width'], camera['height'], camera['fps'], camera['backend'],
+                       fourcc=camera.get('fourcc', 'MJPG'), buffer_size=camera.get('buffer_size', 1))
+
+
 def run_camera_selection(
     config_path,
     cfg: Optional[dict] = None,
@@ -480,11 +489,7 @@ def run_camera_selection(
 
     if open_fn is None:
         def open_fn(idx):  # noqa: F811 — default: the real capture open path
-            return open_camera(
-                idx, cam_cfg["width"], cam_cfg["height"], cam_cfg["fps"], cam_cfg["backend"],
-                fourcc=cam_cfg.get("fourcc", "MJPG"),
-                buffer_size=cam_cfg.get("buffer_size", 1),
-            )
+            return open_probe_camera(idx, cam_cfg)
     if read_fn is None:
         read_fn = lambda cap: cap.read()  # noqa: E731
     if release_fn is None:

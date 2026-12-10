@@ -1,3 +1,13 @@
+# Task008 · 桌面操作验证
+
+- 环境：Linux，CPython 3.12.16，NumPy 2.3.5，OpenCV Contrib 4.11.0.86（无图形界面构建）。Tk 9.0 通过虚拟 X.Org 显示运行原生控件。摄像头与人体推理输入使用合成数据。
+- 基线 `74084e0`（Git 树与 `c42ce6c` 相同）：`PYTHONPATH=src python -m pytest -q`，389 通过，1 失败，84 个子测试通过。
+- 本分支同一命令：396 通过，1 失败，84 个子测试通过。唯一失败与基线相同，即 `test_extreme_fisheye_correspondence_and_quality_scale` 在 OpenCV 4.11 的极端鱼眼合成数据上返回 `raw_pixels`，用例预期 `provisional_fisheye_undistorted_pixels`。
+- `PYTHONPATH=src python -m pytest -q -k 'not extreme_fisheye_correspondence_and_quality_scale'`：396 通过，1 项明确排除，84 个子测试通过。
+- `DISPLAY=127.0.0.1:35429 PYTHONPATH=src:. python tools/smoke_desktop_ui.py`：18 通过，使用虚拟 X.Org。覆盖同窗相机启动、合成模组左右画面交换、缩放、快捷键移除、点位和平滑设置、标定页返回、冻结图码、保存并重读世界坐标。
+- `python -m compileall -q RUN_ME.py RUN_ME.pyw src` 和 `git diff --check` 通过。
+- Windows 现场验收：双击 `RUN_ME.pyw` 和构建后的 EXE、中文输入法保持开启、测试单台并排双目和两台独立设备、从棋盘采样到运行标定、保存坐标系后重启读取。Windows 设备、启动关联、EXE 构建与输入法未在本环境运行。
+
 # Task007 · 相机选择确认修复验证
 
 本地环境为 Linux、Python 3.12.16、OpenCV 5.1.0。相机输入用确定性模拟画面。

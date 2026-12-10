@@ -86,6 +86,7 @@ DEFAULT_CONFIG: dict = {
         "beta": 0.015,
         "d_cutoff": 1.0,
         "reset_after_s": 0.6,
+        "window_s": 0.5,
     },
     "cleanup": {
         "enabled": True,
@@ -102,7 +103,7 @@ DEFAULT_CONFIG: dict = {
     },
     "recording": {"enabled": True, "auto_start": False, "sample_rate_hz": 5,
                   "save_csv": True, "output_dir": "runtime/cache/recordings", "include_rejected_candidates": True},
-    "readout": {"joint_group": "upper", "joints": []},
+    "readout": {"joint_group": "upper", "joints": [], "display_joints": None},
     "world": {"dictionary": "DICT_4X4_50", "reference_file": "用户数据/参考坐标/控制点.csv",
               "coordinate_name": "WORLD", "max_residual_mm": 10.0},
     "diagnostics": {
@@ -301,6 +302,7 @@ def validate_config(cfg: dict) -> None:
     _num(sm.get("beta"), "smoothing.beta", errors, lo=0.0)
     _num(sm.get("d_cutoff"), "smoothing.d_cutoff", errors, lo=0.0)
     _num(sm.get("reset_after_s"), "smoothing.reset_after_s", errors, lo=0.0)
+    _num(sm.get("window_s"), "smoothing.window_s", errors, lo=0.0)
 
     cl = cfg.get("cleanup", {})
     _bool(cl.get("enabled"), "cleanup.enabled", errors)
@@ -323,7 +325,7 @@ def validate_config(cfg: dict) -> None:
         _str(udp.get("host"), "output.udp.host", errors)
         _int(udp.get("port"), "output.udp.port", errors, lo=1, hi=65535)
 
-    from stereo_pose.joints import resolve_joints
+    from stereo_pose.joints import DISPLAY_JOINTS, resolve_joints
     for section in ("readout", "world"):
         if not isinstance(cfg.get(section), dict):
             _err(errors, section, "must be an object")
@@ -332,6 +334,10 @@ def validate_config(cfg: dict) -> None:
         resolve_joints(rd.get("joint_group", "upper"), rd.get("joints"))
     except (ValueError, TypeError) as e:
         _err(errors, "readout", str(e))
+    display_joints = rd.get("display_joints")
+    if display_joints is not None and (not isinstance(display_joints, list) or
+                                       any(joint not in DISPLAY_JOINTS for joint in display_joints)):
+        _err(errors, "readout.display_joints", "must be null or a list of supported display joints")
     w = cfg.get("world") if isinstance(cfg.get("world"), dict) else {}
     if w.get("dictionary") not in ("DICT_4X4_50", "DICT_5X5_50"): _err(errors, "world.dictionary", "unsupported dictionary")
     _str(w.get("reference_file"), "world.reference_file", errors)

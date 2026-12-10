@@ -1,3 +1,10 @@
+# Task008 · 桌面操作验收
+
+- 分支 `feat/008-unified-operator-ui`，基线为 `main` 上合并 PR #12 的 `74084e0`。
+- Windows 实机重点：源码通过 `RUN_ME.pyw` 直启；保持中文输入法，完成选择相机、双目标定和坐标设置；保存原点或完整坐标系后重启验证同一档案。用静止受测者及移动受测者分别确认默认 0.5 秒窗口的稳定性和跟随速度。
+- 已在基线复现唯一失败的极端鱼眼合成测试。记录见 TEST_REPORT.md。
+- 旧版验收记录见下方。
+
 # Task007 · 相机选择窗口实机验证
 
 [审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12) 的本轮实现提交为 `cf8f7e86084a7ceb9d5ad4c4d2d7720f31c4522c`。

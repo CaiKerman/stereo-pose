@@ -32,7 +32,7 @@ class TestTrackingLifecycle(unittest.TestCase):
             q=np.c_[xyz,np.ones(17)]@P.T;return q[:,:2]/q[:,2:]
         self.L=proj(self.tri.P1);self.R=proj(self.tri.P2);self.image=np.zeros((720,1280,3),np.uint8)
 
-    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None, packed_frame=None):
+    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None, packed_frame=None, settings=None):
         from stereo_pose.app.measurements import append_readout
         self.readout_registrations = []
         def draw_readout(canvas, rows, registration, *args, **kwargs):
@@ -87,6 +87,8 @@ class TestTrackingLifecycle(unittest.TestCase):
             display.confirm_calibration_file.return_value=confirm_npz
             display.save_calibration_file.return_value=saved_npz
             display.confirm_npz_overwrite.return_value=confirm_save_npz
+            display.edit_measurement_settings.return_value=settings
+            display.closed=False
             self.display_for_test=display
         count={'i':0};clock={'t':0}
         def pair(*a,**kw):
@@ -111,7 +113,12 @@ class TestTrackingLifecycle(unittest.TestCase):
             stack.enter_context(patch('cv2.imshow'));stack.enter_context(patch('cv2.waitKey',side_effect=keys));stack.enter_context(patch('cv2.destroyAllWindows'))
             wizard=stack.enter_context(patch('stereo_pose.app.runner.run_world_setup',return_value=world_result))
             stack.enter_context(patch('stereo_pose.app.runner.append_readout',side_effect=draw_readout))
-            run(self.args,self.cfg)
+            if settings is None:
+                run(self.args, self.cfg)
+            else:
+                self.cfg['pose']['model'] = str(self.root / 'synthetic.pt')
+                Path(self.cfg['pose']['model']).touch()
+                run(self.args, self.cfg, display=display)
         if packed_frame is None:
             self.assertEqual(read.call_count, len(keys))
             self.assertEqual(camera.release.call_count, 2)
@@ -170,7 +177,70 @@ class TestTrackingLifecycle(unittest.TestCase):
                      projection_controls=True,calibration_solve=candidate)
         self.assertEqual(load_config(self.args.config)['stereo']['explicit_file'],str(candidate.resolve()))
         self.display_for_test.confirm_calibration_file.assert_called_once()
-        self.assertTrue(any('旧 W' in line for line in self.display_for_test.confirm_calibration_file.call_args.args[1]))
+        self.assertTrue(any('默认相机中点' in line for line in self.display_for_test.confirm_calibration_file.call_args.args[1]))
+
+    def test_desktop_all_model_points_measure_and_subset_stays_saved(self):
+        from stereo_pose.app.measurement_settings import MeasurementSettings
+        from stereo_pose.joints import DISPLAY_JOINTS
+
+        publisher, _ = self.execute([ord('='), ord('q')], native=True,
+                                    settings=MeasurementSettings(list(DISPLAY_JOINTS), True, .8))
+        views = [call.kwargs['view'] for call in self.display_for_test.show.call_args_list]
+        self.assertEqual(len(views[0]['rows']), 9)
+        self.assertEqual(len(views[1]['rows']), 18)
+        self.assertEqual(next(row for row in views[1]['rows'] if row[0] == '右耳')[4], '有效')
+        self.assertEqual(publisher.publish.call_args.args[0]['filtering']['window_s'], .8)
+        self.assertEqual(len(publisher.publish.call_args.args[0]['joints']), 12)
+        reloaded = load_config(self.args.config)
+        self.assertEqual(reloaded['readout']['display_joints'], list(DISPLAY_JOINTS))
+        self.assertEqual(reloaded['smoothing']['window_s'], .8)
+        self.assertEqual(reloaded['stereo']['explicit_file'], str(self.cal))
+
+    def test_midpoint_only_display_and_csv_joints_are_independent(self):
+        from stereo_pose.app.measurement_settings import MeasurementSettings
+
+        self.execute([ord('t'), ord('='), 0, ord('q')], native=True,
+                     settings=MeasurementSettings(['eye_midpoint'], True, .5))
+        view = self.display_for_test.show.call_args.kwargs['view']
+        self.assertEqual(len(view['rows']), 1)
+        self.assertEqual(view['rows'][0][0], '双眼中点')
+        self.assertEqual(view['rows'][0][4], '有效')
+        meta = json.loads(next((self.root/'recordings').glob('session_*/session.json')).read_text())
+        self.assertEqual(meta['stop_reason'], 'app_exit')
+        self.assertIn('left_eye', meta['selected_joints'])
+        self.assertIn('left_wrist', meta['selected_joints'])
+
+    def test_switching_smoothing_window_segments_the_recording(self):
+        from stereo_pose.app.measurement_settings import MeasurementSettings
+
+        self.execute([ord('t'), 0, ord('='), ord('q')], native=True,
+                     settings=MeasurementSettings([], True, 1.25))
+        meta = json.loads(next((self.root/'recordings').glob('session_*/session.json')).read_text())
+        self.assertEqual(meta['stop_reason'], 'filter_changed')
+        self.assertEqual(meta['filtering']['window_s'], .5)
+        self.assertEqual(self.display_for_test.show.call_args.kwargs['view']['rows'], [])
+
+    def test_reading_a_legacy_runtime_calibration_without_image_size(self):
+        legacy = self.root / 'legacy.npz'
+        bundle = read_bundle(self.cal)
+        del bundle['image_size']
+        np.savez(legacy, **bundle)
+        self.execute([ord('l'), ord('q')], native=True, selected_npz=legacy)
+        self.assertEqual(load_config(self.args.config)['stereo']['explicit_file'], str(legacy))
+        self.assertTrue(any('legacy calibration resolution unverified' in warning
+                            for warning in self.display_for_test.confirm_calibration_file.call_args.args[1]))
+
+    def test_wrong_npz_type_reports_the_correct_entry_without_switching(self):
+        from stereo_pose.calibration.dataset import load_observations
+
+        observations = self.root / 'observations.npz'
+        np.savez(observations, objects=[], left=[], right=[], aligned_right=[])
+        self.execute([ord('l'), ord('q')], native=True, selected_npz=observations)
+        self.assertIn('打开棋盘采样', str(self.display_for_test.notify.call_args))
+        self.display_for_test.confirm_calibration_file.assert_not_called()
+        self.assertEqual(load_config(self.args.config)['stereo']['explicit_file'], str(self.cal))
+        with self.assertRaisesRegex(ValueError, '读取运行标定'):
+            load_observations(self.cal)
 
     def test_right_resolution_change_suppresses_xyz_and_recording(self):
         self.execute([ord('t'),ord('q')],native=True,right_width=1000)

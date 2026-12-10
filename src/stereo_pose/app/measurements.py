@@ -13,6 +13,8 @@ def measure_frame(*, selected_joints, readout_joints, triangulator, points_left,
     accepted={}; verdicts={}; geometry={}
     missing=points_left is None or points_right is None
     names=list(dict.fromkeys(list(selected_joints)+[x for x in readout_joints if x != 'eye_midpoint']))
+    if 'eye_midpoint' in readout_joints:
+        names.extend(eye for eye in ('left_eye', 'right_eye') if eye not in names)
     for name in names:
         i=JOINT_INDEX[name]; geom=None
         cl=0. if missing else float(conf_left[i]); cr=0. if missing else float(conf_right[i])
@@ -48,9 +50,7 @@ def measure_frame(*, selected_joints, readout_joints, triangulator, points_left,
     rep=float(np.mean([g['reprojection_error_max_px'] for g in geoms])) if geoms else None
     diagnostics=FrameDiagnostics(len(selected_joints),len(joints),len(selected_joints)-len(joints),legacy_verdicts,fine)
     frame=PoseFrame(frame_index,wall_timestamp_ns,'rectified_left_camera','mm',str(calib_path) if calib_path else None,
-        FrameTiming.from_dict(pair_timing),{'enabled':bool(smoother.enabled),'type':'one_euro',
-        'min_cutoff':smoother.min_cutoff,'beta':smoother.beta,'d_cutoff':smoother.d_cutoff,
-         **({'mode':'static_median','window_s':1.0} if smoother.static and smoother.enabled else {})},
+        FrameTiming.from_dict(pair_timing),smoother.describe(),
         {'accepted_joints':len(joints),'rejected':rejected,'mean_epipolar_error_px':epi,'mean_reprojection_error_px':rep},
         joints,diagnostics)
     return frame,accepted,verdicts,geometry

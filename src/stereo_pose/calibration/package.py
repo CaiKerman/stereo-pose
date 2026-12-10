@@ -93,6 +93,8 @@ def stereo_fingerprint(bundle):
 
 
 def validate_stereo_bundle(bundle):
+    if {'objects', 'left', 'right', 'aligned_right'}.issubset(bundle):
+        raise ValueError('这是棋盘采样档案。可在「双目标定 → 打开棋盘采样」中用它重新计算运行标定。')
     for key, shape in [('K1',(3,3)),('K2',(3,3)),('R1',(3,3)),('R2',(3,3)),('P1',(3,4)),('P2',(3,4))]:
         a=np.asarray(bundle.get(key),dtype=float)
         if a.shape != shape or not np.all(np.isfinite(a)):raise ValueError(f'invalid {key} shape/finite calibration values')

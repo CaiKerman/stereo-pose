@@ -13,13 +13,15 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from stereo_pose.app.camera_page import CameraPage
 from stereo_pose.app.desktop import DesktopDisplay
 from stereo_pose.app.presentation import tracking_view, calibration_view
 from stereo_pose.app.world_form import WorldForm
 from stereo_pose.app.world_setup import run_world_setup
-from stereo_pose.calibration.package import read_bundle
+from stereo_pose.calibration.package import load_readout_registration, read_bundle
 from stereo_pose.geometry import StereoTriangulator
 from stereo_pose.config import load_config
+from stereo_pose.persistence.workspace import ArtifactWorkspace
 from tests.unit.test_world_alignment import synthetic_calibration
 
 
@@ -140,12 +142,88 @@ class NativeSmoke(unittest.TestCase):
         self.ui.show(pair=(self.image,self.image),view=self.view)
         self.assertFalse(self.ui.projection_bar.winfo_ismapped())
 
-    def test_button_and_keyboard_dispatch_once(self):
+    def test_button_dispatches_once_with_no_letter_shortcut(self):
         self.ui.buttons[0].invoke()
         self.assertEqual(self.ui.show(pair=(self.image,self.image),view=self.view),ord('c'))
+        self.ui.root.focus_force()
+        for event in ('<KeyPress-t>', '<Control-KeyPress-space>', '<KeyPress-Shift_L>', '<KeyPress-Escape>'):
+            self.ui.root.event_generate(event)
         self.assertEqual(self.ui.show(pair=(self.image,self.image),view=self.view),255)
-        self.ui._keyboard(SimpleNamespace(widget=self.ui.root,keysym='t',char='t'))
-        self.assertEqual(self.ui.show(pair=(self.image,self.image),view=self.view),ord('t'))
+        self.assertFalse(self.ui.closed)
+
+    def test_camera_picker_uses_same_root_and_switches_module_halves(self):
+        cfg = load_config()
+        cfg['camera']['selection']['probe_max_index'] = 2
+        left = self.image.copy()
+        right = self.image.copy()
+        left[:] = [30, 180, 20]
+        right[:] = [200, 30, 90]
+        camera = Mock()
+        camera.read.return_value = (True, np.hstack((left, right)))
+
+        def open_camera(index, _settings):
+            if index == 2:
+                return camera
+            raise RuntimeError('no camera at this index')
+
+        page = CameraPage(self.ui, cfg['camera'])
+        self.assertIs(page.frame.winfo_toplevel(), self.ui.root)
+        stage = []
+
+        def drive():
+            if not stage and page.indexes == [2]:
+                page.module_radio.invoke()
+                stage.append('module')
+            elif stage == ['module'] and page.start.instate(['!disabled']) and page.pair.photos[0] is not None:
+                photo = page.pair.photos[0]
+                self.assertEqual(photo.get(photo.width()//2, photo.height()//2), (20, 180, 30))
+                page.swap_button.invoke()
+                stage.append('swap')
+            elif stage == ['module', 'swap'] and page.start.instate(['!disabled']) and page.pair.photos[0] is not None:
+                photo = page.pair.photos[0]
+                self.assertEqual(photo.get(photo.width()//2, photo.height()//2), (90, 30, 200))
+                page.start.invoke()
+                return
+            self.ui.root.after(25, drive)
+
+        timer = self.ui.root.after(2000, self.ui._request_close)
+        self.ui.root.after(0, drive)
+        with patch('stereo_pose.app.camera_page.open_probe_camera', side_effect=open_camera):
+            choice = page.run()
+        self.ui.root.after_cancel(timer)
+        camera.release.assert_called_once()
+        self.assertIsNotNone(choice, str((stage, page.pair.frame.winfo_height(),
+                                           [label.winfo_geometry() for label in page.pair.labels])))
+        self.assertEqual((choice.left, choice.right, choice.mode, choice.swap), (2, 2, 'side_by_side', True))
+        self.ui.close_page(page.frame)
+        self.ui.show_starting()
+        self.assertEqual(self.ui.show(pair=(self.image,self.image), view=self.view), 255)
+        self.assertIs(self.ui.tree.winfo_toplevel(), self.ui.root)
+        self.assertTrue(self.ui.tree.winfo_ismapped())
+
+    def test_settings_clicks_apply_point_subset_and_duration(self):
+        def edit():
+            page = next(widget for widget in self.ui.root.winfo_children()
+                        if widget.winfo_class() == 'TFrame' and widget is not self.ui.dashboard)
+            self.assertIs(page.winfo_toplevel(), self.ui.root)
+            children = list(page.winfo_children())
+            groups = [child for child in children if child.winfo_class() == 'TLabelframe']
+            points, smoothing = groups
+            for name in ('左眼', '左耳'):
+                next(child for child in points.winfo_children()
+                     if child.winfo_class() == 'TCheckbutton' and child['text'] == name).invoke()
+            entry = next(child for child in smoothing.winfo_children() if child.winfo_class() == 'TEntry')
+            entry.delete(0, 'end')
+            entry.insert(0, '0.8')
+            next(button for frame in children if frame.winfo_class() == 'TFrame' for button in frame.winfo_children()
+                 if button['text'] == '保存并应用').invoke()
+
+        timer = self.ui.root.after(2000, self.ui._request_close)
+        self.ui.root.after(30, edit)
+        settings = self.ui.edit_measurement_settings(['left_eye'], ['left_eye'], True, .5)
+        self.ui.root.after_cancel(timer)
+        self.assertEqual(settings.display_joints, ['left_ear'])
+        self.assertEqual(settings.window_s, .8)
 
     def test_context_buttons_and_candidate_rows(self):
         cal=SimpleNamespace(current={'capture_reason':'insufficient_observations'},samples=[],
@@ -157,12 +235,6 @@ class NativeSmoke(unittest.TestCase):
         view=tracking_view(rows,None,calibrated=True,recording=False,record_status='未录制',smoothing=True,cameras=(1,2),fps='30fps')
         self.ui.show(pair=(self.image,self.image),view=view)
         self.assertEqual(tuple(self.ui.tree.item(self.ui.tree.get_children()[0],'values')[1:4]),('—','—','—'))
-
-    def test_readonly_help_focus_keeps_quit_and_record_shortcuts(self):
-        self.ui.tabs.select(2)
-        for key in ('t','q'):
-            self.ui._keyboard(SimpleNamespace(widget=self.ui.help_text,keysym=key,char=key))
-            self.assertEqual(self.ui.show(pair=(self.image,self.image),view=self.view),ord(key))
 
     def form(self):
         form=WorldForm(self.ui,self.path,{0:None,1:None,2:None},{0:None,1:None,2:None},'DICT_4X4_50','WORLD')
@@ -187,12 +259,14 @@ class NativeSmoke(unittest.TestCase):
                   report={},error='Enter real XYZ in CSV, save it, then R=fit')
         self.assertAlmostEqual(form.panes.sashpos(0),180,delta=10)
 
-    def test_typing_in_reference_entry_never_dispatches_shortcuts(self):
-        form=self.form()
-        entry=next(child for child in form.input.winfo_children() if child.winfo_class()=='TEntry')
-        before=form.pending
-        form.keyboard(SimpleNamespace(widget=entry,keysym='r',char='r'))
-        self.assertEqual(form.pending,before)
+    def test_reference_name_accepts_typing_in_same_root(self):
+        form = self.form()
+        self.assertIs(form.page.winfo_toplevel(), self.ui.root)
+        form.name_entry.focus_force()
+        form.name_entry.event_generate('<KeyPress-r>')
+        self.ui.root.update()
+        self.assertIn('r', form.name.get())
+        self.assertEqual(form.pending, 255)
 
     def test_changed_reference_cannot_save_stale_preview(self):
         form=self.form()
@@ -237,13 +311,22 @@ class NativeSmoke(unittest.TestCase):
             if step['n']==2:return ord('u')
             return 13
         before=cal.read_bytes()
+        workspace = ArtifactWorkspace(cfg, config)
         with patch.object(WorldForm,'show',drive):
             saved=run_world_setup(frame_left=np.zeros((720,1280,3),np.uint8),frame_right=np.zeros((720,1280,3),np.uint8),
                 triangulator=tri,calib_path=cal,config_path=config,cfg=cfg,desktop=self.ui,
-                detector=Mock(side_effect=[left,right]))
+                detector=Mock(side_effect=[left,right]), workspace=workspace)
         self.assertTrue(saved.is_file());self.assertEqual(cal.read_bytes(),before)
+        self.assertTrue(saved.is_relative_to(workspace.calibrations))
+        self.assertTrue((saved.parent / '控制点.csv').is_file())
         self.assertIn('world_R',read_bundle(saved))
-        self.assertEqual(load_config(config)['stereo']['explicit_file'],str(saved.resolve()))
+        selected = load_config(config)['stereo']['explicit_file']
+        self.assertEqual(selected, str(saved.resolve()))
+        registration, warnings = load_readout_registration(selected, (1280, 720))
+        self.assertEqual(registration['name'], 'WORLD')
+        self.assertEqual(registration['metadata']['mode'], 'world')
+        np.testing.assert_allclose(registration['transform'].apply([0., 0., 1000.]), [0., 0., 0.], atol=1e-7)
+        self.assertEqual(warnings, [])
 
     def test_close_requests_quit_and_modal_cancel(self):
         form=self.form();self.ui._request_close()

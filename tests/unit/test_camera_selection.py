@@ -722,26 +722,25 @@ class TestFailClosed(unittest.TestCase):
         return mod
 
     def _exercise_launcher(self, picker_kwargs):
-        """Run the RUN_ME launcher main() with camera selection forced to
-        cancel (return None) or fail (raise); return the run_main call log."""
         mod = self._load_run_me()
         from stereo_pose.app import runner as runner_mod
-        from stereo_pose.capture import selection as sel
 
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "yolo11n-pose.pt").write_bytes(b"dummy model")
-            cfg_path = _write_config(root / "config.json")  # startup_pick: true
-            run_main_calls = []
-
+            cfg_path = _write_config(root / "config.json")
+            display = mock.Mock(native=True, closed=False)
+            display.choose_cameras.configure_mock(**picker_kwargs)
             with mock.patch.object(mod, "ROOT", root), \
-                 mock.patch.object(mod, "check_dependencies"), \
                  mock.patch.object(mod, "ensure_config", return_value=cfg_path), \
-                 mock.patch.object(sel, "run_camera_selection", **picker_kwargs), \
-                 mock.patch.object(runner_mod, "main", side_effect=lambda: run_main_calls.append(1)):
-                with self.assertRaises(SystemExit):
+                 mock.patch.object(runner_mod, "create_display", return_value=display), \
+                 mock.patch.object(runner_mod, "run") as tracking:
+                if 'side_effect' in picker_kwargs:
+                    with self.assertRaisesRegex(RuntimeError, 'boom'):
+                        mod.main()
+                else:
                     mod.main()
-            return run_main_calls
+            display.close.assert_called_once()
+            tracking.assert_not_called()
 
     def test_cli_camera_pick_cancel_never_runs_tracking(self):
         from stereo_pose.app import runner as runner_mod
@@ -752,6 +751,7 @@ class TestFailClosed(unittest.TestCase):
             with mock.patch.object(
                 sys, "argv", ["stereo_pose", "run", "--config", str(cfg_path), "--camera-pick"]
             ), mock.patch.object(sel, "run_camera_selection", return_value=None), \
+               mock.patch.object(runner_mod, "create_display", return_value=mock.Mock(native=False)), \
                mock.patch.object(runner_mod, "run") as run_fn:
                 with self.assertRaises(SystemExit):
                     runner_mod.main()
@@ -766,16 +766,17 @@ class TestFailClosed(unittest.TestCase):
             with mock.patch.object(
                 sys, "argv", ["stereo_pose", "run", "--config", str(cfg_path), "--camera-pick"]
             ), mock.patch.object(sel, "run_camera_selection", side_effect=RuntimeError("boom")), \
+               mock.patch.object(runner_mod, "create_display", return_value=mock.Mock(native=False)), \
                mock.patch.object(runner_mod, "run") as run_fn:
                 with self.assertRaises(SystemExit):
                     runner_mod.main()
                 run_fn.assert_not_called()
 
     def test_launcher_cancel_never_runs_tracking(self):
-        self.assertEqual(self._exercise_launcher({"return_value": None}), [])
+        self._exercise_launcher({"return_value": None})
 
     def test_launcher_failure_never_runs_tracking(self):
-        self.assertEqual(self._exercise_launcher({"side_effect": RuntimeError("boom")}), [])
+        self._exercise_launcher({"side_effect": RuntimeError("boom")})
 
 
 class TestCalibrationIdentityWarning(unittest.TestCase):

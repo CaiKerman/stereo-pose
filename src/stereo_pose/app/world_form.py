@@ -7,7 +7,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from stereo_pose.app.desktop import ImagePair, initial_size
+from stereo_pose.app.desktop import ImagePair
 
 
 FIELDS = ('dictionary','id','feature_type','X_mm','Y_mm','Z_mm')
@@ -61,35 +61,29 @@ class WorldForm:
         self.requested_fit=False
         self.loading_entries=False
         self._preview_split_initialized=False
-        self.root=self.tk.Toplevel(desktop.root)
-        self.root.title('设置坐标系与原点 · 原始画面已冻结（保留完整视野）')
-        width,height=initial_size(desktop.root.winfo_screenwidth(),desktop.root.winfo_screenheight(),desktop.scale)
-        self.root.geometry(f'{width}x{height}')
-        self.root.minsize(min(width,round(520*desktop.scale)),min(height,round(440*desktop.scale)))
-        self.root.resizable(True,True);self.root.transient(desktop.root)
-        self.root.protocol('WM_DELETE_WINDOW',self.cancel)
-        self.root.grab_set()
-        self.root.columnconfigure(0,weight=1);self.root.rowconfigure(2,weight=1)
-        self.title=self.ttk.Label(self.root,text='1 选择模式  →  2 填写实测坐标  →  3 预览方向  →  4 保存',padding=12)
-        self.title.grid(row=0,column=0,sticky='ew')
-        self.top=self.ttk.Frame(self.root,padding=(12,0));self.top.grid(row=1,column=0,sticky='ew')
+        self.root = desktop.root
+        self.page = desktop.open_page()
+        self.page.columnconfigure(0, weight=1)
+        self.page.rowconfigure(2, weight=1)
+        self.title = self.ttk.Label(self.page, text='坐标与原点 · 左右画面已冻结', style='Title.TLabel')
+        self.title.grid(row=0, column=0, sticky='w', pady=(0, 8))
+        self.top=self.ttk.Frame(self.page,padding=(12,0));self.top.grid(row=1,column=0,sticky='ew')
         self.zero=self.tk.BooleanVar(value=False)
         self.ttk.Radiobutton(self.top,text='完整坐标系：设原点与轴向',variable=self.zero,value=False,command=self.change_mode).grid(row=0,column=0,sticky='w')
         self.ttk.Radiobutton(self.top,text='只改原点：保留当前轴向',variable=self.zero,value=True,command=self.change_mode).grid(row=1,column=0,sticky='w')
         self.name=self.tk.StringVar(value=name)
-        self.ttk.Label(self.top,text='坐标名称：').grid(row=0,column=1,sticky='e',padx=(16,0))
+        self.ttk.Label(self.top,text='坐标名称').grid(row=0,column=1,sticky='e',padx=(16,0))
         self.name_entry=self.ttk.Entry(self.top,textvariable=self.name,width=18)
         self.name_entry.grid(row=0,column=2,sticky='ew')
-        self.name_entry.bind('<Return>',lambda event:self.root.focus_set())
-        self.preview_button = self.ttk.Button(self.top, text='看矫正预览  H',
+        self.preview_button = self.ttk.Button(self.top, text='切换矫正预览',
                                              command=lambda: self.offer(ord('h')))
         self.preview_button.grid(row=1, column=1, columnspan=2, sticky='e')
         self.top.columnconfigure(2,weight=1)
-        self.panes=self.ttk.Panedwindow(self.root,orient='vertical');self.panes.grid(row=2,column=0,sticky='nsew',padx=12,pady=8)
+        self.panes=self.ttk.Panedwindow(self.page,orient='vertical');self.panes.grid(row=2,column=0,sticky='nsew',padx=12,pady=8)
         self.pair=ImagePair(self.panes,self.tk,self.ttk);self.panes.add(self.pair.frame,weight=2)
         editor=self.ttk.Frame(self.panes);editor.columnconfigure(0,weight=1);editor.rowconfigure(1,weight=1)
         self.panes.add(editor,weight=3)
-        self.guidance=self.ttk.Label(editor,text='默认显示完整原始冻结画面。按 H 可看矫正预览，图码识别及坐标拟合始终使用原始点。选中一行填写 XYZ（毫米）并更新，至少三个不共线点。“已识别（2D）”不等于通过三维校验。',wraplength=900,padding=(0,6))
+        self.guidance=self.ttk.Label(editor,text='选中图码行，填写实测 XYZ（毫米）。完整坐标系至少需要三个不共线的点。「只改原点」可直接选一行并点击「此点作为零点」。',wraplength=900,padding=(0,6))
         self.guidance.grid(row=0,column=0,columnspan=2,sticky='ew')
         columns=('id','feature_type','X_mm','Y_mm','Z_mm','seen')
         self.tree=self.ttk.Treeview(editor,columns=columns,show='headings',height=4,selectmode='browse')
@@ -107,22 +101,20 @@ class WorldForm:
             variable=self.tk.StringVar()
             entry=self.ttk.Entry(self.input,textvariable=variable,width=9)
             entry.grid(row=0,column=i*2+1,sticky='ew')
-            entry.bind('<Return>',lambda event:self.update_row())
             self.input.columnconfigure(i*2+1,weight=1);self.entries[key]=variable
         self.ttk.Button(self.input,text='更新此点',command=self.update_row).grid(row=1,column=0,columnspan=2,sticky='w',pady=4)
         self.ttk.Button(self.input,text='此点作为零点',command=self.set_origin).grid(row=1,column=2,columnspan=2,sticky='w')
         self.ttk.Button(self.input,text='加入已识别图码',command=lambda:self.add_detected(dictionary)).grid(row=1,column=4,columnspan=2,sticky='w')
-        bottom=self.ttk.Frame(self.root,padding=12);bottom.grid(row=3,column=0,sticky='ew');bottom.columnconfigure(0,weight=1)
+        bottom=self.ttk.Frame(self.page,padding=12);bottom.grid(row=3,column=0,sticky='ew');bottom.columnconfigure(0,weight=1)
         self.message=self.ttk.Label(bottom,text='',wraplength=900,justify='left');self.message.grid(row=0,column=0,columnspan=4,sticky='ew',pady=(0,6))
         self.up=self.tk.BooleanVar(value=False)
         self.up_button=self.ttk.Checkbutton(bottom,text='已确认预览的 +Z 在物理上向上',variable=self.up,command=lambda:self.offer(ord('u')))
         self.up_button.grid(row=1,column=0,columnspan=4,sticky='w')
-        self.ttk.Button(bottom,text='计算并预览  R',command=self.fit).grid(row=2,column=0,sticky='w',pady=(8,0))
-        self.save_button=self.ttk.Button(bottom,text='保存并启用',command=lambda:self.offer(13),state='disabled')
+        self.ttk.Button(bottom,text='计算并预览',command=self.fit).grid(row=2,column=0,sticky='w',pady=(8,0))
+        self.save_button=self.ttk.Button(bottom,text='保存坐标系并启用',command=lambda:self.offer(13),state='disabled')
         self.save_button.grid(row=2,column=1,padx=6,pady=(8,0))
-        self.ttk.Button(bottom,text='取消 / 重新拍摄',command=self.cancel).grid(row=2,column=2,pady=(8,0))
-        self.root.bind('<KeyPress>',self.keyboard)
-        self.root.bind('<Configure>',self.reflow)
+        self.ttk.Button(bottom,text='取消 / 返回测量',command=self.cancel).grid(row=2,column=2,pady=(8,0))
+        self.page.bind('<Configure>',self.reflow)
         for variable in self.entries.values():
             variable.trace_add('write',self.coordinates_edited)
         self.refresh_rows()
@@ -144,7 +136,7 @@ class WorldForm:
             pass
 
     def reflow(self,event=None):
-        width=max(200,self.root.winfo_width()-30)
+        width=max(200,self.page.winfo_width()-30)
         self.guidance.configure(wraplength=width);self.message.configure(wraplength=width)
 
     def refresh_rows(self):
@@ -216,21 +208,6 @@ class WorldForm:
     def cancel(self):
         self.closed=True;self.pending=27
 
-    def keyboard(self,event):
-        if event.keysym=='Escape':self.cancel();return 'break'
-        if event.widget.winfo_class() in ('Entry','TEntry','Text','TCombobox'):
-            return
-        key=event.char.lower()
-        if key=='r':self.fit()
-        elif key=='z':self.zero.set(not self.zero.get());self.change_mode()
-        elif key=='u':self.up.set(not self.up.get());self.offer(ord('u'))
-        elif key=='h':self.offer(ord('h'))
-        elif key=='n':self.name_entry.focus_set();self.name_entry.selection_range(0,'end')
-        elif event.keysym=='Return':self.offer(13)
-        elif key=='q':self.cancel()
-        else:return
-        return 'break'
-
     def show(self,images,*,zero,up,candidate,report,error):
         self.last_zero=zero
         # The original loop owns whether a candidate exists and is confirmed.
@@ -239,8 +216,8 @@ class WorldForm:
         self.up_button.configure(state='disabled' if zero or not valid else 'normal')
         self.up.set(up)
         if valid:
-            if zero:text='原点预览完成，轴向保持不变。可保存并启用。'
-            else:text=f'预览完成：拟合残差均方根 {report.get("rms_mm", "—")} mm，最大 {report.get("max_mm", "—")} mm。检查方向，再确认 +Z 向上。'
+            if zero:text='原点预览完成。保存后，原点和现有轴向将随运行标定在下次启动时恢复。'
+            else:text=f'预览完成：拟合残差均方根 {report.get("rms_mm", "—")} mm，最大 {report.get("max_mm", "—")} mm。检查并确认 +Z 向上，然后保存。此坐标系将与运行标定一同保存。'
         else:text='填写实测坐标后点击「计算并预览」。完整模式至少三点不共线；原点模式使用第一行。'
         if error not in ('Enter real XYZ in CSV, save it, then R=fit','Review axes/residuals. U confirms world-up; ENTER saves+activates.','Mode changed; press R to fit'):
             advice=('图码虽然被左右相机识别，但至少一个角点不能可靠重建三维位置。请看实际像素误差与深度；此窗口为冻结帧，需取消后重拍。'
@@ -266,6 +243,6 @@ class WorldForm:
         return 27 if self.closed or self.desktop.closed else key
 
     def close(self):
-        if not hasattr(self,'root'):return
-        try:self.root.grab_release();self.root.destroy()
-        except self.tk.TclError:pass
+        if getattr(self, 'page', None) is not None:
+            self.desktop.close_page(self.page)
+            self.page = None
