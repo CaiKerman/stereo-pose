@@ -1,3 +1,17 @@
+# Task007 · 相机选择确认修复验证
+
+本地环境为 Linux、Python 3.12.16、OpenCV 5.1.0。相机输入用确定性模拟画面。
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| 基线 `b02de74` 的 `PYTHONPATH=src python -m unittest discover -q` | 386 项通过 |
+| `PYTHONPATH=src python -m unittest tests.unit.test_camera_selection -q` | 54 项通过 |
+| `PYTHONPATH=src python -m unittest discover -q` | 390 项通过 |
+| 本地虚拟屏幕的 OpenCV Qt 选择窗口 | 单设备 B 加小键盘回车、双设备编号加主键盘回车，均确认并保存 |
+| `git diff --check` | 通过 |
+
+原实现中，单路相机按 B 后仍没有选中的设备。另有后端使用的回车编码会被旧处理忽略。回归覆盖预选、多个设备时按编号选择、回车编码、Start 鼠标确认、已选配置重载及释放预览句柄。Windows 实物摄像头待验证。
+
 # Task007 · 实时预览、对焦和目录验证
 
 Linux，Python 3.12.16，OpenCV 5.1.0。使用无物理相机的可重复场景。

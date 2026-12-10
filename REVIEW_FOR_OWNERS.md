@@ -1,3 +1,9 @@
+# Task007 · 相机选择窗口实机验证
+
+[审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12) 的本轮实现提交为 `cf8f7e86084a7ceb9d5ad4c4d2d7720f31c4522c`。
+
+在 Windows 用原模组运行 `RUN_ME.bat`。在选择窗口按 B，若有多路输入则再选模组编号。确认 LEFT 与 RIGHT 画面对应后，按回车或点击 Start 进入主界面。本地测试使用模拟相机，Windows 实机结果待确认。
+
 # Task007 · 实时预览和保存流程审核
 
 已验证的实现提交为 `a672653386a8ca68dbd04352444f76fe417945d5`。
