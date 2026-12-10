@@ -168,8 +168,10 @@ select dual-device capture and take precedence over the picker). The environment
 variable `STEREO_POSE_NO_CAMERA_PICK` force-disables the startup picker.
 
 For a stereo module that delivers both views as one side-by-side video stream,
-press **B** in the camera picker, choose its number, and use **X** to swap the
-views if needed. Confirm with **Enter**. The config stores
+press **B** in the camera picker. The only available camera is preselected.
+If several are shown, choose the module's number. Use **X** to swap the
+views if needed. Press **Enter** or **Space**, or click **Start**, to confirm.
+The config stores
 `camera.mode = "side_by_side"` and `camera.side_by_side.index` / `swap`.
 These settings can also be used directly without the picker. `camera.width`
 and `height` request the size of the combined stream in this mode.

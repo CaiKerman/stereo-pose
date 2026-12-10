@@ -48,10 +48,19 @@ MESSAGE_BAR_LINE_H = 26
 
 KEY_ENTER = 13
 KEY_ESC = 27
-KEY_NONE = 255  # (waitKey() == -1) & 0xFF
+# waitKeyEx exposes backend-specific Return, keypad Enter and Escape codes.
+_KEY_CODES = {
+    10: KEY_ENTER,
+    0xFF0D: KEY_ENTER,    # GTK / X11 Return
+    0xFF8D: KEY_ENTER,    # GTK / X11 keypad Enter
+    0xFF1B: KEY_ESC,
+    0x01000004: KEY_ENTER,  # Qt Return
+    0x01000005: KEY_ENTER,  # Qt keypad Enter
+    0x01000000: KEY_ESC,
+}
 
 INSTRUCTION_LINE = "0-9 choose | B change mode | U undo | R rescan"
-CONFIRM_LINE = "Enter confirm | Q / Esc cancel"
+CONFIRM_LINE = "Enter / Space confirm | Q / Esc cancel"
 
 
 @dataclass
@@ -149,22 +158,33 @@ class CameraSelectionSession:
 
     def handle_key(self, key: int) -> Optional[str]:
         """Apply one key; return a terminal action or ``None`` to continue."""
-        if key < 0 or key == KEY_NONE or key > 255:
+        if 0xFFB0 <= key <= 0xFFB9:  # GTK / X11 keypad digits
+            key = ord("0") + key - 0xFFB0
+        key = _KEY_CODES.get(key, key)
+        if not 0 <= key < 128:
             return None
         ch = chr(key)
-        if ch.isdigit():
+        if "0" <= ch <= "9":
             self.assign(int(ch))
             return None
         if key in (KEY_ENTER, ord(" ")):
             if self.complete:
                 return "confirm"
-            self.message = ("Choose one side-by-side camera first" if self.mode == SIDE_BY_SIDE else
-                            "assign two different cameras first (number keys), then press ENTER")
+            if not self.usable:
+                self.message = "No usable camera | R to rescan"
+            elif self.mode == SIDE_BY_SIDE:
+                self.message = "Press the CAM number of your stereo module"
+            elif len(self.usable) == 1:
+                self.message = "One camera available | B for a stereo module"
+            else:
+                self.message = "Use the number keys to assign two different cameras, LEFT then RIGHT"
             return None
         if ch in ("b", "B"):
             self.mode = "dual" if self.mode == SIDE_BY_SIDE else SIDE_BY_SIDE
             self.left = self.right = None
             self.message = ""
+            if self.mode == SIDE_BY_SIDE and len(self.usable) == 1:
+                self.assign(self.usable[0])
             return None
         if ch in ("x", "X") and self.mode == SIDE_BY_SIDE:
             self.swap = not self.swap
@@ -277,6 +297,11 @@ def _draw_tile(frame: Optional[np.ndarray], index: int, role: str) -> np.ndarray
     return tile
 
 
+def _start_button_bounds(shape) -> Tuple[int, int, int, int]:
+    height, width = shape[:2]
+    return width - 112, height - 35, width - 12, height - 8
+
+
 def render_canvas(frames: Dict[int, np.ndarray], session: CameraSelectionSession) -> np.ndarray:
     """Compose the preview window: labeled live tiles + status/instruction bar."""
     if session.mode == SIDE_BY_SIDE and session.complete:
@@ -310,20 +335,24 @@ def render_canvas(frames: Dict[int, np.ndarray], session: CameraSelectionSession
     canvas = np.zeros((grid.shape[0] + bar_h, grid.shape[1], 3), dtype=np.uint8)
     canvas[: grid.shape[0]] = grid
 
+    x0, y0, x1, y1 = _start_button_bounds(canvas.shape)
+    width = canvas.shape[1]
+    font = cv2.FONT_HERSHEY_SIMPLEX
     y = grid.shape[0] + 22
-    confirm = CONFIRM_LINE
-    if session.message:
-        confirm = f"{CONFIRM_LINE} | {session.message}"
-    for line, scale, color, thickness in (
-        (status, 0.68, (255, 255, 255), 2),
-        (INSTRUCTION_LINE, 0.55, (200, 200, 200), 1),
-        (confirm, 0.55, (0, 220, 255), 1),
+    for line, scale, color, thickness, available_width in (
+        (status, 0.68, (255, 255, 255), 2, width - 24),
+        (INSTRUCTION_LINE, 0.55, (200, 200, 200), 1, width - 24),
+        (session.message or CONFIRM_LINE, 0.55, (0, 220, 255), 1, x0 - 24),
     ):
-        font = cv2.FONT_HERSHEY_SIMPLEX
         text_width = cv2.getTextSize(line, font, scale, thickness)[0][0]
-        scale *= min(1.0, (canvas.shape[1] - 24) / text_width)
+        scale *= min(1.0, available_width / text_width)
         cv2.putText(canvas, line, (12, y), font, scale, color, thickness, cv2.LINE_AA)
         y += MESSAGE_BAR_LINE_H
+    color = (128, 86, 37) if session.complete else (70, 70, 70)
+    cv2.rectangle(canvas, (x0, y0), (x1, y1), color, -1)
+    label_width, label_height = cv2.getTextSize("Start", font, 0.55, 1)[0]
+    label_origin = ((x0 + x1 - label_width) // 2, (y0 + y1 + label_height) // 2)
+    cv2.putText(canvas, "Start", label_origin, font, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
     return canvas
 
 
@@ -460,17 +489,36 @@ def run_camera_selection(
         read_fn = lambda cap: cap.read()  # noqa: E731
     if release_fn is None:
         release_fn = lambda cap: cap.release()  # noqa: E731
+    start_clicked = False
     if wait_key is None:
-        wait_key = lambda: cv2.waitKey(30) & 0xFF  # noqa: E731
+        def wait_key():  # noqa: F811
+            nonlocal start_clicked
+            key = cv2.waitKeyEx(30)
+            if start_clicked:
+                start_clicked = False
+                return KEY_ENTER
+            return key
     if show_fn is None:
         window_shape = None
+
+        def on_mouse(event, x, y, _flags, _param):
+            nonlocal start_clicked
+            if event == cv2.EVENT_LBUTTONUP and window_shape is not None:
+                x0, y0, x1, y1 = _start_button_bounds(window_shape)
+                start_clicked = x0 <= x <= x1 and y0 <= y <= y1
+
         def show_fn(canvas):  # noqa: F811
             nonlocal window_shape
             if window_shape != canvas.shape:
                 from stereo_pose.app.desktop import configure_highgui
                 configure_highgui(WINDOW_NAME, canvas.shape)
-                window_shape = canvas.shape
             cv2.imshow(WINDOW_NAME, canvas)
+            if window_shape is None:
+                try:
+                    cv2.setMouseCallback(WINDOW_NAME, on_mouse)
+                except cv2.error as error:
+                    log(f"[camera-pick] mouse confirmation unavailable: {error}")
+            window_shape = canvas.shape
     if destroy_fn is None:
         destroy_fn = cv2.destroyAllWindows
 
@@ -484,7 +532,7 @@ def run_camera_selection(
             if len(usable) == 1 and mode != SIDE_BY_SIDE:
                 log(
                     f"[camera-pick] one video stream (CAM {usable[0]}). "
-                    "For a side-by-side stereo module, press B and choose this camera."
+                    "For a side-by-side stereo module, press B then Enter."
                 )
             elif not usable:
                 log("[camera-pick] no usable cameras found. Connect the cameras, then press R.")
@@ -500,6 +548,7 @@ def run_camera_selection(
             )
             if action == "rescan":
                 mode, swap = session.mode, session.swap
+                preferred = session.left if mode == SIDE_BY_SIDE else None
                 continue
             if action == "confirm" and choice is not None:
                 try:

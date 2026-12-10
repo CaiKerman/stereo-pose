@@ -130,8 +130,8 @@ def main() -> None:
             print("Camera selection - identify your cameras by their live preview.")
             print("A window will show every usable camera as 'CAM <number>'.")
             print("Two devices | choose LEFT, then RIGHT by number.")
-            print("One stereo module | B for side-by-side, then its camera number. X swaps views.")
-            print("U=undo  R=rescan (after plug/unplug)  ENTER=confirm  Q/ESC=cancel.")
+            print("One stereo module | press B. If several cameras are shown, choose the module's number.")
+            print("X=swap views  U=undo  R=rescan  Enter/Space or Start=confirm  Q/ESC=cancel.")
             print("=" * 72 + "\n")
             try:
                 choice = run_camera_selection(cfg_path)
