@@ -7,6 +7,20 @@ import numpy as np
 from stereo_pose.filtering import JointSmoother, OneEuroVectorFilter
 
 
+def test_window_median_expires_by_capture_time_and_resets_after_a_gap():
+    smoother = JointSmoother(window_s=.5, reset_after_s=.6)
+    for time_s, sample, expected in (
+        (0., 0., 0.), (.1, 2., 1.), (.3, 100., 2.), (.51, 4., 4.), (1.2, 7., 7.)
+    ):
+        np.testing.assert_allclose(smoother.update('nose', [sample] * 3, time_s), [expected] * 3)
+    assert smoother.describe()['mode'] == 'window_median'
+    assert smoother.describe()['window_s'] == .5
+    np.testing.assert_allclose(smoother.update('left_eye', [80.] * 3, 1.2), [80.] * 3)
+    smoother.set_enabled(False)
+    np.testing.assert_allclose(smoother.update('nose', [11.] * 3, 1.25), [11.] * 3)
+    assert 'mode' not in smoother.describe()
+
+
 class TestOneEuroVectorFilter(unittest.TestCase):
     def test_first_update_passthrough(self):
         f = OneEuroVectorFilter(min_cutoff=1.2, beta=0.015, d_cutoff=1.0)

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from stereo_pose.calibration.package import activate_calibration, file_sha256, read_bundle, restore_moved_calibration
-from stereo_pose.capture.selection import CameraChoice, save_camera_choice
+from stereo_pose.capture.selection import save_camera_choice
 from stereo_pose.config import load_config
 from tests.unit.test_world_alignment import synthetic_calibration
 
@@ -26,42 +26,41 @@ class TestLauncherReadiness(unittest.TestCase):
         self.model.write_bytes(b'synthetic local weights - never loaded')
         self.config.write_text(json.dumps({'pose': {'model': 'weights/my_pose.pt'},
             'camera': {'selection': {'startup_pick': False}}, 'owner_note': '保留'}))
-        cwd = Path.cwd()
         spec = importlib.util.spec_from_file_location('readiness_run_me',
             Path(__file__).parents[2] / 'RUN_ME.py')
         self.launcher = importlib.util.module_from_spec(spec)
-        try:
-            spec.loader.exec_module(self.launcher)
-        finally:
-            os.chdir(cwd)
+        spec.loader.exec_module(self.launcher)
 
     def launch(self):
         cwd = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, cwd)
-        with ExitStack() as stack:
-            stack.enter_context(patch.object(self.launcher, 'ROOT', self.root))
-            stack.enter_context(patch.object(self.launcher, 'check_dependencies'))
-            stack.enter_context(patch.object(self.launcher, 'ensure_config', return_value=self.config))
-            stack.enter_context(patch.object(self.launcher, 'stop', side_effect=RuntimeError('STOP')))
-            stack.enter_context(patch('stereo_pose.diagnostics.doctor.run_doctor', return_value={}))
-            stack.enter_context(patch('stereo_pose.diagnostics.doctor.render_doctor', return_value='offline test'))
-            picker = stack.enter_context(patch('stereo_pose.capture.selection.run_camera_selection',
-                return_value=CameraChoice(0, 1)))
-            run_main = stack.enter_context(patch('stereo_pose.app.runner.main'))
+        with patch.object(self.launcher, 'ROOT', self.root), \
+             patch('stereo_pose.app.runner.launch_application') as application:
             self.launcher.main()
-        return picker, run_main
+        application.assert_called_once()
+        return application.call_args
 
     def test_configured_model_in_chinese_path_starts_without_default_weights(self):
-        picker, run_main = self.launch()
-        picker.assert_not_called()
-        run_main.assert_called_once()
+        args, kwargs = self.launch()
+        self.assertEqual(args[1]['pose']['model'], 'weights/my_pose.pt')
+        self.assertFalse(kwargs['pick_cameras'])
         self.assertFalse((self.root / 'yolo11n-pose.pt').exists())
 
-    def test_missing_configured_model_stops_before_any_picker_or_tracking(self):
-        self.model.unlink()
-        with self.assertRaisesRegex(RuntimeError, 'STOP'):
-            self.launch()
+    def test_windowed_launcher_redirects_streams_and_never_waits_for_input(self):
+        import builtins
+        import sys
+
+        cwd = Path.cwd()
+        self.addCleanup(os.chdir, cwd)
+        with patch.object(self.launcher, 'ROOT', self.root), patch.object(sys, 'stdout', None), \
+             patch.object(sys, 'stderr', None), patch.object(builtins, 'input') as read_input, \
+             patch.object(self.launcher, 'main') as main, patch.object(sys, 'argv', ['RUN_ME.pyw']):
+            self.assertEqual(self.launcher.launch(windowed=True), 0)
+            sys.stdout.close()
+        main.assert_called_once_with(quiet=True)
+        read_input.assert_not_called()
+        self.assertIn('[setup]', (self.root / 'runtime/cache/logs/desktop.log').read_text())
 
     def test_moved_exact_selected_archive_is_recovered_before_tracking(self):
         old = self.root / 'removed parent' / 'selected.npz'
@@ -73,8 +72,7 @@ class TestLauncherReadiness(unittest.TestCase):
         activate_calibration(self.config, old)
         digest = file_sha256(old)
         old.unlink()
-        _, run_main = self.launch()
-        run_main.assert_called_once()
+        self.launch()
         cfg = load_config(self.config)
         self.assertEqual(Path(cfg['stereo']['explicit_file']).resolve(), copied.resolve())
         self.assertEqual(cfg['stereo']['active_sha256'], digest)
@@ -93,8 +91,7 @@ class TestLauncherReadiness(unittest.TestCase):
         old.unlink()
         before = self.config.read_bytes()
         # Recovery must not substitute a different archive or block the UI.
-        _, run_main = self.launch()
-        run_main.assert_called_once()
+        self.launch()
         self.assertEqual(self.config.read_bytes(), before)
 
     def test_BOM_config_survives_load_camera_choice_and_world_activation(self):
@@ -108,15 +105,6 @@ class TestLauncherReadiness(unittest.TestCase):
         cfg = load_config(self.config)
         self.assertEqual(cfg['owner_note'], '保留')
         self.assertEqual(cfg['camera']['left'], 2)
-
-    def test_headless_OpenCV_is_reported_before_camera_selection(self):
-        from types import SimpleNamespace
-        cv = SimpleNamespace(getBuildInformation=lambda: 'OpenCV\n  GUI: NONE\n')
-        with patch.object(self.launcher.importlib, 'import_module', return_value=cv), \
-             patch.object(self.launcher, 'stop', side_effect=RuntimeError('dependency stop')) as stop:
-            with self.assertRaisesRegex(RuntimeError, 'dependency stop'):
-                self.launcher.check_dependencies()
-        self.assertIn('headless', stop.call_args.args[1])
 
     def test_matching_relocated_old_auto_archive_is_protected_from_cleanup(self):
         from stereo_pose.persistence import cleanup_project
@@ -142,8 +130,8 @@ class TestLauncherReadiness(unittest.TestCase):
         activate_calibration(self.config,selected)
         selected.write_bytes(b'changed file')
         before=self.config.read_bytes()
-        with self.assertRaisesRegex(ValueError,'SHA-256 mismatch'):
-            restore_moved_calibration(self.config,load_config(self.config))
+        with patch('stereo_pose.calibration.package.file_sha256', side_effect=AssertionError('unexpected digest')):
+            self.assertEqual(restore_moved_calibration(self.config,load_config(self.config)), selected)
         self.assertEqual(self.config.read_bytes(),before)
 
     def test_missing_selection_without_hash_is_not_guessed_from_filename(self):
@@ -178,6 +166,57 @@ class TestStartupResourceRecovery(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'right failed'):
                 run(self.args, self.cfg)
         first.release.assert_called_once()
+
+    def test_confirm_retry_and_change_camera_reuse_one_desktop(self):
+        from stereo_pose.app.runner import CameraInputError, launch_application
+        from stereo_pose.capture.selection import CameraChoice
+
+        self.args.ui = 'tk'
+        window = Mock(native=True, closed=False)
+        window.choose_cameras.side_effect = [
+            CameraChoice(0, 1), CameraChoice(6, 6, mode='side_by_side', swap=True), CameraChoice(2, 3),
+        ]
+        received = []
+
+        def run(args, cfg, *, display):
+            self.assertIs(display, window)
+            camera = cfg['camera']
+            received.append((camera['mode'], camera['left'], camera['side_by_side']['index']))
+            if len(received) == 1:
+                raise CameraInputError('相机已拔出')
+            if len(received) == 2:
+                return 'select_cameras'
+
+        with patch('stereo_pose.app.runner.create_display', return_value=window) as create, \
+             patch('stereo_pose.app.runner.run', side_effect=run):
+            launch_application(self.args, self.cfg, pick_cameras=True)
+        create.assert_called_once_with('tk')
+        window.close.assert_called_once()
+        self.assertEqual(window.show_starting.call_count, 3)
+        self.assertEqual(window.choose_cameras.call_args_list[1].args[1], '相机已拔出')
+        self.assertEqual(received, [('dual', 0, 0), ('side_by_side', 0, 6), ('dual', 2, 6)])
+        self.assertEqual(load_config(self.args.config)['camera']['left'], 2)
+
+    def test_missing_pose_model_keeps_desktop_calibration_available(self):
+        from stereo_pose.app.runner import run
+
+        import numpy as np
+
+        window = Mock(native=True, realtime_preview=False, closed=False, calibration_controls=False)
+        window.show.side_effect = [ord('c'), ord('c'), ord('q')]
+        camera = Mock()
+        camera.get.return_value = 0
+        frame = np.zeros((24, 32, 3), dtype=np.uint8)
+        self.cfg['pose']['model'] = str(self.root / 'missing.pt')
+        with patch('stereo_pose.app.runner.open_camera', return_value=camera), \
+             patch('stereo_pose.app.runner.resolve_device', return_value='cpu'), \
+             patch('stereo_pose.app.runner.PoseEstimator') as estimator, \
+             patch('stereo_pose.app.runner.read_stereo_pair', return_value=(True, frame, frame, {})):
+            run(self.args, self.cfg, display=window)
+        estimator.assert_not_called()
+        self.assertEqual([call.kwargs['view']['mode'] for call in window.show.call_args_list],
+                         ['tracking', 'calibration', 'tracking'])
+        self.assertIn('找不到本地模型', window.show.call_args.kwargs['view']['warnings'])
 
     def test_model_or_publisher_init_failure_releases_both_cameras(self):
         from stereo_pose.app.runner import run

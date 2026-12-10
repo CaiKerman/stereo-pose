@@ -1,3 +1,16 @@
+# Task008 · 多人坐标复查
+
+- 多人坐标及复查修正的已验证提交为 `4077fcedcb886461e6dd0cd6140377544208a953`。[PR #13](https://github.com/CaiKerman/stereo-pose/pull/13)
+- 现场验证两人相互遮挡以及同高交叉时的配对效果。编号基于当前会话的双目几何与短时位置，长时间遮挡或缺少几何区分时可能重新编号。
+- 复查后的模拟和原生控件验证详见 TEST_REPORT.md。Windows 实机和安装包验证仍待完成。
+
+# Task008 · 桌面操作验收
+
+- 已测试的实现提交为 `1d3d9f954ede0237b37c2fa34911ace0143c849a`，基线为 `74084e0`。[PR #13](https://github.com/CaiKerman/stereo-pose/pull/13)
+- Windows 实机验收应覆盖双击 `RUN_ME.pyw`、保持中文输入法时的完整测量操作，以及保存原点或完整坐标系后重启读取。分别观察静止和移动时默认 0.5 秒窗口的数值波动与跟随速度。
+- 已在基线复现唯一失败的极端鱼眼合成测试。记录见 TEST_REPORT.md。
+- 旧版验收记录见下方。
+
 # Task007 · 相机选择窗口实机验证
 
 [审核请求 #12](https://github.com/CaiKerman/stereo-pose/pull/12) 的本轮实现提交为 `cf8f7e86084a7ceb9d5ad4c4d2d7720f31c4522c`。

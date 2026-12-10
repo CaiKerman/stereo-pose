@@ -59,14 +59,16 @@ class OneEuroVectorFilter:
 
 
 class JointSmoother:
-    """Motion-adaptive smoothing and an optional causal median for static measurements."""
+    """Per-joint One Euro and causal median filters for accepted measurements."""
 
-    def __init__(self, enabled=True, min_cutoff=1.2, beta=0.015, d_cutoff=1.0, reset_after_s=0.6):
+    def __init__(self, enabled=True, min_cutoff=1.2, beta=0.015, d_cutoff=1.0,
+                 reset_after_s=0.6, window_s=0.0):
         self.enabled = bool(enabled)
         self.min_cutoff = float(min_cutoff)
         self.beta = float(beta)
         self.d_cutoff = float(d_cutoff)
         self.reset_after_s = float(reset_after_s)
+        self.window_s = float(window_s)
         self.filters = {}
         self.last_seen = {}
         self.static = False
@@ -88,6 +90,20 @@ class JointSmoother:
         self.reset()
         return self.static
 
+    @property
+    def median_window_s(self):
+        if not self.enabled:
+            return 0.0
+        return 1.0 if self.static else self.window_s
+
+    def describe(self):
+        settings = {'enabled': self.enabled, 'type': 'one_euro', 'min_cutoff': self.min_cutoff,
+                    'beta': self.beta, 'd_cutoff': self.d_cutoff}
+        if self.median_window_s:
+            settings.update(mode='static_median' if self.static else 'window_median',
+                            window_s=self.median_window_s)
+        return settings
+
     def reset(self, joint=None):
         if joint is None:
             self.filters.clear()
@@ -108,12 +124,13 @@ class JointSmoother:
         if last is not None and (t_s - last) > self.reset_after_s:
             self.reset(joint)
 
-        if self.static:
+        window_s = self.median_window_s
+        if window_s:
             history = self.history.setdefault(joint, deque())
-            while history and t_s - history[0][0] > 1.0:
+            while history and t_s - history[0][0] > window_s:
                 history.popleft()
             # Two consistent observations confirm a large repositioning.
-            if len(history) >= 2:
+            if self.static and len(history) >= 2:
                 previous_t, previous = history[-1]
                 reference = np.median([sample for _, sample in list(history)[:-1]], axis=0)
                 if (np.linalg.norm(xyz - reference) > 120.0 and

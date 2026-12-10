@@ -36,12 +36,11 @@ def read_bundle(path):
         return {k: f[k].copy() for k in f.files}
 
 
-def export_calibration_npz(source, destination, *, expected_sha256=None, overwrite=False):
+def export_calibration_npz(source, destination, *, overwrite=False):
     """Save an identical copy of an active NPZ without changing the selection.
 
-    A complete source archive is validated and its original SHA-256 checked.
-    Write a temporary file alongside the destination, verify every copied byte,
-    then publish atomically. Refuse writing onto the active source or symlinks.
+    Stage the source contents alongside the destination, then publish atomically.
+    Refuse writing onto the active source or symlinks.
     The GUI explicitly confirms overwriting an existing destination separately.
     """
     src=Path(source).expanduser().resolve()
@@ -57,9 +56,6 @@ def export_calibration_npz(source, destination, *, expected_sha256=None, overwri
     if not target.parent.is_dir():
         raise FileNotFoundError(f'目标文件夹不存在：{target.parent}')
     validate_stereo_bundle(read_bundle(src))
-    source_sha=file_sha256(src)
-    if expected_sha256 and source_sha != expected_sha256:
-        raise ValueError('当前 NPZ 在运行过程中被修改；拒绝另存不一致的标定')
     if target.exists() and not overwrite:
         raise FileExistsError(f'目标 NPZ 已存在，必须明确确认覆盖：{target}')
     temporary=None
@@ -71,8 +67,6 @@ def export_calibration_npz(source, destination, *, expected_sha256=None, overwri
             shutil.copyfileobj(origin,dst)
             dst.flush()
             os.fsync(dst.fileno())
-        if file_sha256(temporary) != source_sha or file_sha256(src) != source_sha:
-            raise ValueError('NPZ 复制校验失败；目标文件未被修改')
         if target.exists() and not overwrite:
             raise FileExistsError(f'目标 NPZ 已存在，必须明确确认覆盖：{target}')
         os.replace(temporary,target)
@@ -93,6 +87,8 @@ def stereo_fingerprint(bundle):
 
 
 def validate_stereo_bundle(bundle):
+    if {'objects', 'left', 'right', 'aligned_right'}.issubset(bundle):
+        raise ValueError('这是棋盘采样档案。可在「双目标定 → 打开棋盘采样」中用它重新计算运行标定。')
     for key, shape in [('K1',(3,3)),('K2',(3,3)),('R1',(3,3)),('R2',(3,3)),('P1',(3,4)),('P2',(3,4))]:
         a=np.asarray(bundle.get(key),dtype=float)
         if a.shape != shape or not np.all(np.isfinite(a)):raise ValueError(f'invalid {key} shape/finite calibration values')
@@ -120,11 +116,13 @@ def load_registration(path, actual_size=None):
     except (ValueError, KeyError, TypeError, OSError) as e:
         return None, [f'WORLD INVALID: unreadable/invalid calibration package: {e}']
     if not any(k in b for k in WORLD_KEYS): return None, []
+    warnings = []
     try:
         if not all(k in b for k in WORLD_KEYS): raise ValueError('incomplete world fields')
         if str(b['world_schema_version'].item()) != '1': raise ValueError('unsupported world schema')
         m = json.loads(str(b['world_metadata_json'].item()))
-        if m['stereo_fingerprint'] != stereo_fingerprint(b): raise ValueError('stereo fingerprint mismatch')
+        if m.get('stereo_fingerprint') != stereo_fingerprint(b):
+            warnings.append('坐标系记录的双目标定指纹有变化，已读取原点和轴向，请复核配准精度。')
         if m['source_system'] != 'rectified_left_camera' or m['unit'] != 'mm': raise ValueError('invalid source frame/units')
         if actual_size is not None:
             if 'image_size' not in b or tuple(np.asarray(b['image_size']).reshape(-1)) != tuple(actual_size):
@@ -133,7 +131,7 @@ def load_registration(path, actual_size=None):
         name = str(b['world_coordinate_name'].item())
         if not name.strip(): raise ValueError('empty frame name')
         if m.get('mode') != 'zero' and m.get('up_confirmed') is not True: raise ValueError('world-up not confirmed')
-        return {'transform':t,'name':name,'metadata':m}, []
+        return {'transform':t,'name':name,'metadata':m}, warnings
     except (ValueError, KeyError, TypeError) as e:
         return None, [f'WORLD INVALID: {e}; re-register W']
 
@@ -247,14 +245,12 @@ def restore_moved_calibration(config_path, cfg):
     path = Path(selected)
     if not path.is_absolute():
         path = root / path
+    if path.is_file():
+        return path
     expected = stereo.get('active_sha256')
     if expected is not None and (not isinstance(expected, str) or len(expected) != 64 or
                                 any(ch not in '0123456789abcdef' for ch in expected)):
         raise ValueError('invalid selected calibration SHA-256; reselect the known NPZ')
-    if path.is_file():
-        if expected and file_sha256(path) != expected:
-            raise ValueError('selected calibration SHA-256 mismatch; changed NPZ will not be substituted')
-        return path
     if not expected:
         raise FileNotFoundError(f'Selected calibration missing: {path}; restore the original NPZ (no recorded SHA for safe relocation)')
     def anchored(value):

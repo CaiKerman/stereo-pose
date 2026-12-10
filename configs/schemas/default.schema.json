@@ -322,6 +322,11 @@
         "reset_after_s": {
           "type": "number",
           "exclusiveMinimum": 0
+        },
+        "window_s": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0.5
         }
       }
     },
@@ -430,6 +435,11 @@
           "items": {
             "type": "string"
           }
+        },
+        "display_joints": {
+          "type": ["array", "null"],
+          "items": {"type": "string"},
+          "default": null
         }
       }
     },

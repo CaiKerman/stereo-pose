@@ -1,3 +1,37 @@
+# Task008 · 八项复查与多人坐标验证
+
+在 Linux 上使用 CPython 3.12.16、NumPy 2.3.5 与合成摄像头和姿态输入。虚拟 X.Org 上使用原生 Tk 9.0 控件。
+
+| 验证范围 | 结果 |
+| --- | --- |
+| OpenCV 5.1.0，`PYTHONPATH=src python -m pytest -q` | 405 项通过，83 个子测试通过 |
+| OpenCV 4.11.0，`PYTHONPATH=src python -m pytest -q` | 404 项通过，83 个子测试通过，唯一失败是原基线已有的极端鱼眼用例 |
+| `DISPLAY=127.0.0.1:33123 PYTHONPATH=src:. python tools/smoke_desktop_ui.py` | 20 项通过 |
+| `git diff --check` 与 `python -m compileall -q RUN_ME.py RUN_ME.pyw src` | 通过 |
+
+| 原需求 | 复查覆盖 |
+| --- | --- |
+| 同一窗口选择相机与测量 | 实际 Tk 控件、同根窗口和单台模拟模组，覆盖切换输入与扫描并发 |
+| 启动不留命令窗口 | `RUN_ME.pyw` 的无标准流启动和文件日志，Windows GUI 封装配置静态核对 |
+| 自定义坐标栏点位 | 17 个模型点、双眼中点、只显示一个点及持久化 |
+| 配置坐标平滑 | 默认 0.5 秒、历史窗口、重置、两对象独立平滑和关闭 |
+| 中文输入法下的按钮操作 | 未注册全局字母快捷键，合成字母、Ctrl+Space、Shift 和 Esc 不触发操作 |
+| 标定返回与退出 | 真实 Tk 按钮派发、标定返回和恢复坐标表、主窗口关闭的资源释放 |
+| 棋盘采样和运行标定 | 独立入口、误选提示、旧标定读入、完整标定原子复制 |
+| 坐标和原点存取 | 实际拟合后保存和加载、采集驱动尺寸与解码画面不一致时的恢复、已编辑坐标档案读取 |
+
+多人用例包括左右检测顺序互反、几何歧义、短时遮挡与退出、第三人选择、切换中的空表、录制对象离场后的空坐标、快照中的对应人物索引。Windows 无命令窗口、真实输入法、摄像头、极限遮挡下的识别以及独立 EXE 构建仍需现场验证。
+
+# Task008 · 桌面操作验证
+
+- 测试在 Linux 上运行，使用 CPython 3.12.16，NumPy 2.3.5，OpenCV Contrib 4.11.0.86（无图形界面构建）。Tk 9.0 通过虚拟 X.Org 显示运行原生控件。摄像头与人体推理输入使用合成数据。
+- 在基线 `74084e0`（Git 树与 `c42ce6c` 相同）运行 `PYTHONPATH=src python -m pytest -q`，389 通过，1 失败，84 个子测试通过。
+- 在本分支运行同一命令，396 通过，1 失败，84 个子测试通过。唯一失败与基线相同，即 `test_extreme_fisheye_correspondence_and_quality_scale` 在 OpenCV 4.11 的极端鱼眼合成数据上返回 `raw_pixels`，用例预期 `provisional_fisheye_undistorted_pixels`。
+- `PYTHONPATH=src python -m pytest -q -k 'not extreme_fisheye_correspondence_and_quality_scale'` 得到 396 通过，1 项明确排除，84 个子测试通过。
+- `DISPLAY=127.0.0.1:35429 PYTHONPATH=src:. python tools/smoke_desktop_ui.py` 在虚拟 X.Org 上通过 18 项测试。覆盖同窗相机启动、合成模组左右画面交换、缩放、快捷键移除、点位和平滑设置、标定页返回、冻结图码、保存并重读世界坐标。
+- `python -m compileall -q RUN_ME.py RUN_ME.pyw src` 和 `git diff --check` 通过。
+- Windows 的启动关联、两种双目设备、中文输入法与 EXE 构建待实机验收。
+
 # Task007 · 相机选择确认修复验证
 
 本地环境为 Linux、Python 3.12.16、OpenCV 5.1.0。相机输入用确定性模拟画面。

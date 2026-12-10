@@ -6,9 +6,17 @@ doctor, tests) can be imported without torch/ultralytics installed.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+
+@dataclass(frozen=True)
+class PoseDetection:
+    index: int
+    points: np.ndarray
+    confidence: np.ndarray
 
 
 class PoseEstimator:
@@ -46,15 +54,10 @@ class PoseEstimator:
         return results[0], results[1]
 
     @staticmethod
-    def best_person(result):
-        """Return the best-scoring person's keypoints, confidence, chosen
-        index, and the total person detection count.
-
-        ``(keypoints_xy, keypoints_conf, chosen_index, detection_count)``;
-        ``(None, None, None, 0)`` when no person/keypoints are present.
-        """
+    def people(result):
+        """Keep each detection's original index for the diagnostic snapshot."""
         if result.keypoints is None or len(result.keypoints) == 0:
-            return None, None, None, 0
+            return []
 
         xy = result.keypoints.xy.cpu().numpy()
         conf = result.keypoints.conf
@@ -63,9 +66,17 @@ class PoseEstimator:
         else:
             conf = conf.cpu().numpy()
 
-        scores = conf.mean(axis=1)
-        i = int(np.argmax(scores))
-        return xy[i], conf[i], i, int(xy.shape[0])
+        return [PoseDetection(i, points, confidence)
+                for i, (points, confidence) in enumerate(zip(xy, conf))]
+
+    @staticmethod
+    def best_person(result):
+        """Return the former single-view confidence selection for callers needing it."""
+        people = PoseEstimator.people(result)
+        if not people:
+            return None, None, None, 0
+        person = max(people, key=lambda pose: pose.confidence.mean())
+        return person.points, person.confidence, person.index, len(people)
 
     @staticmethod
     def best_person_keypoints(result):

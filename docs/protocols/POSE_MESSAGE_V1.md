@@ -6,9 +6,13 @@ fixed; internal refactors must serialize through this adapter
 
 One frame = one JSON object. Live capture can advance while a result is
 being computed, so frame indexes identify source frames and may have gaps.
-When static point sampling is selected, the filtering object also reports
-`mode: static_median` and `window_s: 1.0`. Filtered XYZ then uses the
-coordinate-wise median of recent accepted samples.
+The live configuration defaults to a causal median of accepted coordinates in
+the past 0.5 seconds. In that mode `filtering.mode` is `window_median`, with
+the configured `filtering.window_s`. Static sampling reports `static_median`
+and a 1-second window. The historical `filtering.type` stays `one_euro` for
+wire consumers. When enabled and no median mode is present, the adaptive
+One Euro filter is active. Raw coordinates and quality metrics are computed
+before either filter.
 
 ```json
 {

@@ -1,10 +1,10 @@
-# Stereo Pose — 当前统一入口
+# Stereo Pose
 
-- 源码运行：`RUN_ME.bat`（或 `python RUN_ME.py`），沿用已安装依赖的 Python 环境、本地模型、config.json、runtime。
-- Windows 封装：`BUILD_LOCAL_EXE.bat`，构建机需要 Python 3.12 x64、构建依赖与本地 `yolo11n-pose.pt`。成功后分发完整 `dist/StereoPose/`，终端用户不需安装 Python。
-- PyArmor 许可可用才尝试混淆；失败回退普通 PyInstaller 字节码包，`PACKAGING_MODE.txt` 明示实际模式，不保证加密。构建时执行无相机 CPU 推理检查。当前仅合并源码与构建脚本，尚未实际发布/验收 EXE。
-- 旧标定不可用时仍可启动并 C/R 重新标定；不自动用不同几何的同名文件替换，测量一致性检查保留。L 可主动选择文件，W 可重新配准。
-- 下方各阶段文档中的“保持 PR 开放/不合并”属于历史交付记录，本轮由所有者明确授权集成，不再作为禁止合并的现行要求。
+- Windows 源码运行：双击 `RUN_ME.pyw`，使用原 Python 3.12 和本地模型。命令行调试使用 `py -3.12 RUN_ME.py`。
+- 主窗口内选择相机、双目标定、设置坐标与原点并查看实时测量。测量点和默认 0.5 秒的平滑窗口可在「测量设置」调整。
+- 读取或保存运行标定会携带已设置的坐标系与原点。棋盘采样档案用于重新计算标定。操作详见 [中文使用说明](README_先看我.txt)。
+- Windows 封装入口是 `BUILD_LOCAL_EXE.bat`。成功后分发完整的 `dist/StereoPose/`。窗口版可直接运行 `StereoPose.exe`，实际封装模式记录在 `PACKAGING_MODE.txt`。
+- 下方各阶段条目记录旧版接口及其交付状态。当前实现和验证分别见 [CURRENT_TASK.md](CURRENT_TASK.md) 和 [TEST_REPORT.md](TEST_REPORT.md)。
 
 ## Task005 responsive Chinese desktop interface (2026-10-14)
 

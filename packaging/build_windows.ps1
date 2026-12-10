@@ -1,4 +1,4 @@
-# Build on Windows only. Runtime is offline; no license prompt or runtime gate.
+﻿# Build on Windows only. Runtime is offline; no license prompt or runtime gate.
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
@@ -47,7 +47,7 @@ try {
 
     # Restore only editable user data. The complete previous package is retained.
     $data = if ($hadOld) { $previous } else { $legacy }
-    foreach ($name in @("config.json", "runtime")) {
+    foreach ($name in @("config.json", "runtime", "用户数据")) {
         $item = Join-Path $data $name
         if (Test-Path $item) { Copy-Item $item $old -Recurse -Force }
     }
@@ -57,8 +57,10 @@ try {
         }
     }
     # Build-time acceptance check only: no cameras, no user configuration edits.
-    & $exe --package-smoke-test
-    if ($LASTEXITCODE -ne 0) { throw "Packaged import/model/CPU inference smoke test failed." }
+    $smoke = Start-Process -FilePath $exe -ArgumentList "--package-smoke-test" -Wait -PassThru
+    if ($smoke.ExitCode -ne 0) {
+        throw "Packaged import/model/CPU inference smoke test failed. See runtime/cache/logs/package_smoke.log in the failed package."
+    }
     Set-Content "dist\StereoPose\PACKAGING_MODE.txt" -Value $pack_mode -Encoding utf8
     $success = $true
     Write-Host "Windows portable package: $exe"

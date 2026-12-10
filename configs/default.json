@@ -68,7 +68,8 @@
     "min_cutoff": 1.2,
     "beta": 0.015,
     "d_cutoff": 1,
-    "reset_after_s": 0.6
+    "reset_after_s": 0.6,
+    "window_s": 0.5
   },
   "cleanup": {
     "enabled": true,
@@ -98,7 +99,8 @@
   },
   "readout": {
     "joint_group": "upper",
-    "joints": []
+    "joints": [],
+    "display_joints": null
   },
   "world": {
     "dictionary": "DICT_4X4_50",

@@ -18,6 +18,8 @@ JOINT_NAMES = [
 
 JOINT_INDEX = {name: i for i, name in enumerate(JOINT_NAMES)}
 
+DISPLAY_JOINTS = (*JOINT_NAMES, 'eye_midpoint')
+
 JOINT_GROUPS = {
     "all": JOINT_NAMES,
     "ergonomics": [

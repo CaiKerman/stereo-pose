@@ -165,28 +165,19 @@ class TestWorldPackage(unittest.TestCase):
     def test_manual_export_copies_exact_full_world_npz_without_mutating_source(self):
         source=self.save()
         before=source.read_bytes()
-        exported=export_calibration_npz(source,self.root/'world_backup.npz',
-            expected_sha256=file_sha256(source))
+        with patch('stereo_pose.calibration.package.file_sha256', side_effect=AssertionError('unexpected digest')):
+            exported=export_calibration_npz(source,self.root/'world_backup.npz')
         self.assertEqual(exported.read_bytes(),before)
         self.assertEqual(source.read_bytes(),before)
         active,_=load_registration(exported)
         self.assertEqual(active['name'],'TEST WORLD')
         self.assertEqual(file_sha256(exported),file_sha256(source))
 
-    def test_manual_export_rejects_invalid_destination_and_hash_mismatch(self):
-        target=self.root/'safe.npz'
-        target.write_bytes(b'prior user backup')
-        prior=target.read_bytes()
-        for destination,expected in [
-            (self.source,'none'),
-            (self.root/'wrong.txt',None),
-            (target,'f'*64),
-        ]:
-            with self.subTest(destination=destination,expected=expected):
+    def test_manual_export_rejects_invalid_destination(self):
+        for destination in (self.source, self.root/'wrong.txt'):
+            with self.subTest(destination=destination):
                 with self.assertRaises(ValueError):
-                    export_calibration_npz(self.source,destination,
-                        expected_sha256=expected)
-                self.assertEqual(target.read_bytes(),prior)
+                    export_calibration_npz(self.source,destination)
                 self.assertFalse(list(self.root.glob('*.tmp')))
 
     def test_manual_export_refuses_existing_destination_without_permission(self):
@@ -207,10 +198,11 @@ class TestWorldPackage(unittest.TestCase):
         self.assertEqual(target.read_bytes(),b'untouched')
         self.assertFalse(list(self.root.glob('*.tmp')))
 
-    def test_geometry_tamper_invalidates_world(self):
+    def test_geometry_edit_warns_and_keeps_saved_world(self):
         p=self.save(); b=read_bundle(p); b['K1'][0,0]+=1; np.savez(p, **b)
         reg, warnings=load_registration(p)
-        self.assertIsNone(reg); self.assertIn('fingerprint', warnings[0])
+        self.assertEqual(reg['name'], self.reg['name'])
+        self.assertIn('指纹有变化', warnings[0])
 
     def test_resolution_invalidates_world_index_does_not(self):
         p=self.save()
