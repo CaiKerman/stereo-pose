@@ -3,6 +3,7 @@ from __future__ import annotations
 import csv
 import os
 import subprocess
+import shutil
 from pathlib import Path
 import cv2
 import numpy as np
@@ -77,14 +78,20 @@ def prepare_reference_file(path, ids, dictionary):
 
 
 def run_world_setup(*, frame_left, frame_right, triangulator, calib_path, config_path,
-                    cfg, registration=None, detector=detect_markers, desktop=None):
+                    cfg, registration=None, detector=detect_markers, desktop=None, workspace=None):
     """No camera read, no YOLO call, no imagery written. Return activated NPZ or None."""
     world=cfg['world'];dictionary=world['dictionary'];runtime=cfg['runtime']['root']
     size=(frame_left.shape[1],frame_left.shape[0])
     bundle=read_bundle(calib_path)
     if frame_right.shape[:2] != frame_left.shape[:2] or ('image_size' in bundle and tuple(bundle['image_size'].reshape(-1)) != size):
         raise ValueError('camera resolution differs from stereo calibration; recalibrate C -> R before W')
-    reference=ensure_managed_location(world['reference_file'],runtime,'reference CSV')
+    if workspace is None:
+        reference = ensure_managed_location(world['reference_file'], runtime, 'reference CSV')
+    else:
+        reference = Path(world['reference_file'])
+        if not reference.exists() and reference.is_relative_to(workspace.user):
+            reference = workspace.cache / 'world' / 'reference_points.csv'
+
     left=detector(frame_left,dictionary);right=detector(frame_right,dictionary)
     prepare_reference_file(reference,set(left)&set(right),dictionary)
     print(f'[world] frozen current frame pair. IDs L={sorted(left)} R={sorted(right)}')
@@ -104,7 +111,7 @@ def run_world_setup(*, frame_left, frame_right, triangulator, calib_path, config
             dialog=WorldForm.__new__(WorldForm)
             WorldForm.__init__(dialog,desktop,reference,left,right,dictionary,name)
         return _setup_loop(frames,left,right,reference,triangulator,calib_path,config_path,cfg,registration,dictionary,runtime,size,
-                           fit,candidate,up,zero,error,report,naming,name,dialog)
+                           fit,candidate,up,zero,error,report,naming,name,dialog,workspace)
     finally:
         if dialog is not None:dialog.close()
         else:
@@ -113,7 +120,7 @@ def run_world_setup(*, frame_left, frame_right, triangulator, calib_path, config
 
 
 def _setup_loop(frames,left,right,reference,triangulator,calib_path,config_path,cfg,registration,dictionary,runtime,size,
-                fit,candidate,up,zero,error,report,naming,name,dialog=None):
+                fit,candidate,up,zero,error,report,naming,name,dialog=None,workspace=None):
     world=cfg['world']
     window_ready=False
     rectified_preview = False
@@ -193,7 +200,14 @@ def _setup_loop(frames,left,right,reference,triangulator,calib_path,config_path,
             if not zero and not up:error='Confirm physically upward +Z with U before saving';continue
             try:
                 candidate['name']=name;candidate['metadata']['up_confirmed']=up
-                saved=save_registered(calib_path,candidate,cfg['stereo']['calibration_dir'],runtime)
+                if workspace is None:
+                    saved = save_registered(calib_path, candidate, cfg['stereo']['calibration_dir'], runtime)
+                else:
+                    def populate(folder):
+                        save_registered(calib_path, candidate, cfg['stereo']['calibration_dir'], runtime,
+                                        destination=folder / '双目标定.npz')
+                        shutil.copy2(reference, folder / '控制点.csv')
+                    saved = workspace.archive('标定', name, populate) / '双目标定.npz'
                 activate_calibration(config_path,saved)
                 print(f'[world] SAVED + ACTIVATED {saved}');return saved
             except Exception as e: error=f'Save/activate failed; previous active retained: {e}';print('[world]',error)

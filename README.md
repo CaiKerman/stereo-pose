@@ -164,8 +164,21 @@ can visually pick the two physical cameras without editing config.json. The
 confirmed choice is atomically persisted to the local config; cancelling
 leaves it untouched. From the CLI the picker is opt-in via
 `python -m stereo_pose run --camera-pick` (explicit `--left-cam`/`--right-cam`
-always take precedence; noninteractive runs never open a GUI). The environment
+select dual-device capture and take precedence over the picker). The environment
 variable `STEREO_POSE_NO_CAMERA_PICK` force-disables the startup picker.
+
+For a stereo module that delivers both views as one side-by-side video stream,
+press **B** in the camera picker. The only available camera is preselected.
+If several are shown, choose the module's number. Use **X** to swap the
+views if needed. Press **Enter** or **Space**, or click **Start**, to confirm.
+The config stores
+`camera.mode = "side_by_side"` and `camera.side_by_side.index` / `swap`.
+These settings can also be used directly without the picker. `camera.width`
+and `height` request the size of the combined stream in this mode.
+The tracking console prints the actual combined and per-eye sizes.
+Run a new stereo calibration for the module and repeat world alignment as
+needed. Each decoded frame supplies both views. Sensor exposure synchronization
+depends on the module.
 
 Run-time generated artifacts (calibrations, sessions, logs, captures) stay
 under `runtime/` and are not committed.

@@ -1,3 +1,59 @@
+# Task007 · 相机选择确认修复验证
+
+本地环境为 Linux、Python 3.12.16、OpenCV 5.1.0。相机输入用确定性模拟画面。
+
+| 命令或场景 | 结果 |
+| --- | --- |
+| 基线 `b02de74` 的 `PYTHONPATH=src python -m unittest discover -q` | 386 项通过 |
+| `PYTHONPATH=src python -m unittest tests.unit.test_camera_selection -q` | 54 项通过 |
+| `PYTHONPATH=src python -m unittest discover -q` | 390 项通过 |
+| 本地虚拟屏幕的 OpenCV Qt 选择窗口 | 单设备 B 加小键盘回车、双设备编号加主键盘回车，均确认并保存 |
+| `git diff --check` | 通过 |
+
+原实现中，单路相机按 B 后仍没有选中的设备。另有后端使用的回车编码会被旧处理忽略。回归覆盖预选、多个设备时按编号选择、回车编码、Start 鼠标确认、已选配置重载及释放预览句柄。Windows 实物摄像头待验证。
+
+# Task007 · 实时预览、对焦和目录验证
+
+Linux，Python 3.12.16，OpenCV 5.1.0。使用无物理相机的可重复场景。
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m unittest discover -q` | 386 项通过 |
+| `DISPLAY=127.0.0.1:98 PYTHONPATH=src:. python tools/smoke_desktop_ui.py`，Tk 与 Xorg 虚拟屏幕 | 17 项通过 |
+| `git diff --check` | 无格式错误 |
+
+新增验证涵盖慢推理时连续取新双目帧和刷新预览、静态取点的异常值和目标切换、清晰与失焦图像的峰值对焦、旧版档案导入和缓存回收、长状态消息出现前后的预览位置与尺寸。既有测试覆盖单设备与双设备输入、标定恢复和手动录制。
+
+修改前的 OpenCV 4.13.0 基线在极端鱼眼合成测试遇到 `CALIB_CHECK_COND`，当时 377 项通过、1 项失败。OpenCV 5.1.0 基线 378 项通过。
+
+Windows 实体模组的采集率、预览帧龄、调焦观感和毫米精度需要实机测量。
+
+# Task007 · 单设备双目验证
+
+## OpenCV 5.1 标定兼容修复
+
+Linux，Python 3.12.16，NumPy 2.3.5。OpenCV 5.1.0 在原提交 `d707573` 的 `TestCalibrationSolveRegression.test_existing_solver_complete_NPZ_and_reload_on_synthetic_rig` 中复现了 `undistortPointsIter` 缺失。
+
+| 环境与命令 | 结果 |
+| --- | --- |
+| OpenCV 5.1.0，`PYTHONPATH=src python -m unittest discover -s tests -t .` | 378 通过 |
+| OpenCV 4.13.0 和 5.1.0，`PYTHONPATH=src python -m unittest tests.unit.test_projection_experiment.TestProjectionExperiment.test_iterative_undistortion_without_the_opencv4_alias tests.unit.test_projection_experiment.TestProjectionExperiment.test_fit_and_reconstruct_each_model_with_different_intrinsics_and_toe_in tests.unit.test_calibration_capture_policy.TestCalibrationSolveRegression.test_existing_solver_complete_NPZ_and_reload_on_synthetic_rig` | 每个版本 3 项通过 |
+
+覆盖兼容入口、同一组迭代精度、双目求解和标定文件重新加载。Windows 上用已保存的棋盘观测重算待实机验证。
+
+## 单设备双目首轮验证
+
+Linux，Python 3.12.16，OpenCV Contrib 4.13.0，NumPy 2.3.5。摄像头与窗口使用模拟输入，拆分、预览绘制、标定兼容性和三维计算使用项目实现。
+
+| 命令 | 结果 |
+| --- | --- |
+| `PYTHONPATH=src python -m unittest tests.unit.test_camera_selection tests.unit.test_camera tests.unit.test_config tests.unit.test_launch_readiness tests.integration.test_task003_runtime` | 113 通过 |
+| `PYTHONPATH=src python -m pytest -q` | 376 通过、74 子测试通过、1 失败 |
+| `PYTHONPATH=src python -m unittest discover -s tests -t .` | 376 通过、1 失败 |
+| 同环境在 `2e1b796` 上运行 `PYTHONPATH=src python -m unittest discover -s tests -t .` | 368 通过、1 失败 |
+
+本分支和基线均在 `test_extreme_fisheye_correspondence_and_quality_scale` 命中 OpenCV `CALIB_CHECK_COND`。新增 8 项通过，覆盖单次读帧、像素与左右路由、配置、标定失配，以及匹配标定后的三维坐标与录制。Windows 实机验收需用模组确认左右视图、实际取流尺寸及新标定效果。
+
 # 2026-12-09 集成审核验证范围
 
 本轮远程检查七个 PR 的文件清单、依赖链、既有测试报告及 #11 实际改动；恢复 #10 标定一致性实现，新增/修订启动回归与构建时 smoke test。连接器不能提供完整本地私有 checkout 和 Windows 执行环境。本轮没有重新运行全量 pytest/unittest，也没有构建 EXE，以下 369 项/74 子测试等是 Task006 历史报告，不是本轮结果。

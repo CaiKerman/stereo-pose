@@ -4,7 +4,11 @@ Compatibility baseline for externally visible output. Field names and units are
 fixed; internal refactors must serialize through this adapter
 (`stereo_pose.outputs.v1_message.to_v1_message`).
 
-One frame = one JSON object.
+One frame = one JSON object. Live capture can advance while a result is
+being computed, so frame indexes identify source frames and may have gaps.
+When static point sampling is selected, the filtering object also reports
+`mode: static_median` and `window_s: 1.0`. Filtered XYZ then uses the
+coordinate-wise median of recent accepted samples.
 
 ```json
 {

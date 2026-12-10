@@ -1,7 +1,12 @@
 {
   "camera": {
+    "mode": "dual",
     "left": 0,
     "right": 1,
+    "side_by_side": {
+      "index": 0,
+      "swap": false
+    },
     "width": 1280,
     "height": 720,
     "fps": 30,
@@ -22,7 +27,7 @@
     "keypoint_confidence": 0.45
   },
   "stereo": {
-    "calibration_dir": "runtime/calibrations",
+    "calibration_dir": "runtime/cache/calibrations",
     "load": "latest",
     "explicit_file": null,
     "board_cols": 9,
@@ -30,7 +35,7 @@
     "square_mm": 25
   },
   "calibration_runtime": {
-    "session_dir": "runtime/sessions",
+    "session_dir": "runtime/cache/sessions",
     "auto_capture": true,
     "auto_capture_interval_s": 0.7,
     "min_pairs_to_solve": 12,
@@ -89,7 +94,7 @@
   "runtime": {
     "root": "runtime",
     "show_preview": true,
-    "log_dir": "runtime/logs"
+    "log_dir": "runtime/cache/logs"
   },
   "readout": {
     "joint_group": "upper",
@@ -97,7 +102,7 @@
   },
   "world": {
     "dictionary": "DICT_4X4_50",
-    "reference_file": "runtime/world/reference_points.csv",
+    "reference_file": "用户数据/参考坐标/控制点.csv",
     "coordinate_name": "WORLD",
     "max_residual_mm": 10
   },
@@ -106,7 +111,7 @@
     "auto_start": false,
     "sample_rate_hz": 5,
     "save_csv": true,
-    "output_dir": "runtime/recordings",
+    "output_dir": "runtime/cache/recordings",
     "include_rejected_candidates": true
   }
 }

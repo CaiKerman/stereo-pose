@@ -32,6 +32,18 @@
         "alternate_grab_order"
       ],
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["dual", "side_by_side"],
+          "default": "dual"
+        },
+        "side_by_side": {
+          "type": "object",
+          "properties": {
+            "index": {"type": "integer", "minimum": 0, "default": 0},
+            "swap": {"type": "boolean", "default": false}
+          }
+        },
         "left": {
           "type": "integer",
           "minimum": 0
@@ -42,7 +54,8 @@
         },
         "width": {
           "type": "integer",
-          "minimum": 1
+          "minimum": 1,
+          "description": "Requested capture-stream width in pixels. In side-by-side mode this covers both eyes."
         },
         "height": {
           "type": "integer",

@@ -54,6 +54,20 @@ class NativeSmoke(unittest.TestCase):
                     self.assertIsNotNone(photo)
                     self.assertLessEqual(abs(photo.width()-photo.height()*640/360),2)
 
+    def test_status_text_never_changes_preview_bounds(self):
+        def bounds():
+            self.ui.root.update_idletasks()
+            return (self.ui.panes.sashpos(0), self.ui.bottom.winfo_height(),
+                    [(p.winfo_x(), p.winfo_y(), p.winfo_width(), p.winfo_height())
+                     for p in self.ui.pair.labels])
+        initial = bounds()
+        warning = '长路径和警告 ' * 50 + '\n第二行异常'
+        self.ui.notify(warning)
+        self.ui.show(pair=(self.image, self.image), view={**self.view, 'warnings': warning})
+        self.assertEqual(initial, bounds())
+        self.assertIn('第二行异常', self.ui.detail_text.get('1.0', 'end'))
+        self.assertNotIn('\n', self.ui.status.cget('text'))
+
     def test_first_paint_recovers_collapsed_camera_sash(self):
         # Reproduce the actual reported state (a 1-pixel camera pane).
         self.ui.panes.sashpos(0,1)

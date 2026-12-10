@@ -118,7 +118,9 @@ class RawCamera:
 
     def _iterate(self, points):
         criteria = (cv2.TERM_CRITERIA_COUNT | cv2.TERM_CRITERIA_EPS, 60, 1e-9)
-        return cv2.undistortPointsIter(points, self.K, self.D, None, None, criteria).reshape(-1, 2)
+        # OpenCV 5 exposes the iterative overload under undistortPoints.
+        undistort = getattr(cv2, 'undistortPointsIter', cv2.undistortPoints)
+        return undistort(points, self.K, self.D, R=None, P=None, criteria=criteria).reshape(-1, 2)
 
     def _inverse_errors(self, xy, uv):
         forward = project_points(self.model, np.c_[xy, np.ones(len(xy))], self.K, self.D)

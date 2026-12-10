@@ -15,8 +15,10 @@ from typing import Any, List, Optional
 
 DEFAULT_CONFIG: dict = {
     "camera": {
+        "mode": "dual",
         "left": 0,
         "right": 1,
+        "side_by_side": {"index": 0, "swap": False},
         "width": 1280,
         "height": 720,
         "fps": 30,
@@ -42,7 +44,7 @@ DEFAULT_CONFIG: dict = {
         "keypoint_confidence": 0.45,
     },
     "stereo": {
-        "calibration_dir": "runtime/calibrations",
+        "calibration_dir": "runtime/cache/calibrations",
         "load": "latest",
         "explicit_file": None,
         "board_cols": 9,
@@ -50,7 +52,7 @@ DEFAULT_CONFIG: dict = {
         "square_mm": 25.0,
     },
     "calibration_runtime": {
-        "session_dir": "runtime/sessions",
+        "session_dir": "runtime/cache/sessions",
         "auto_capture": True,
         "auto_capture_interval_s": 0.7,
         "min_pairs_to_solve": 12,
@@ -99,9 +101,9 @@ DEFAULT_CONFIG: dict = {
         "udp": {"enabled": False, "host": "127.0.0.1", "port": 5005},
     },
     "recording": {"enabled": True, "auto_start": False, "sample_rate_hz": 5,
-                  "save_csv": True, "output_dir": "runtime/recordings", "include_rejected_candidates": True},
+                  "save_csv": True, "output_dir": "runtime/cache/recordings", "include_rejected_candidates": True},
     "readout": {"joint_group": "upper", "joints": []},
-    "world": {"dictionary": "DICT_4X4_50", "reference_file": "runtime/world/reference_points.csv",
+    "world": {"dictionary": "DICT_4X4_50", "reference_file": "用户数据/参考坐标/控制点.csv",
               "coordinate_name": "WORLD", "max_residual_mm": 10.0},
     "diagnostics": {
         "enabled": False,
@@ -110,7 +112,7 @@ DEFAULT_CONFIG: dict = {
     "runtime": {
         "root": "runtime",
         "show_preview": True,
-        "log_dir": "runtime/logs",
+        "log_dir": "runtime/cache/logs",
     },
 }
 

@@ -49,7 +49,8 @@ def measure_frame(*, selected_joints, readout_joints, triangulator, points_left,
     diagnostics=FrameDiagnostics(len(selected_joints),len(joints),len(selected_joints)-len(joints),legacy_verdicts,fine)
     frame=PoseFrame(frame_index,wall_timestamp_ns,'rectified_left_camera','mm',str(calib_path) if calib_path else None,
         FrameTiming.from_dict(pair_timing),{'enabled':bool(smoother.enabled),'type':'one_euro',
-        'min_cutoff':smoother.min_cutoff,'beta':smoother.beta,'d_cutoff':smoother.d_cutoff},
+        'min_cutoff':smoother.min_cutoff,'beta':smoother.beta,'d_cutoff':smoother.d_cutoff,
+         **({'mode':'static_median','window_s':1.0} if smoother.static and smoother.enabled else {})},
         {'accepted_joints':len(joints),'rejected':rejected,'mean_epipolar_error_px':epi,'mean_reprojection_error_px':rep},
         joints,diagnostics)
     return frame,accepted,verdicts,geometry

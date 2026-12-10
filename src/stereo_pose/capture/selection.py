@@ -1,9 +1,8 @@
-"""Camera discovery, preview, and interactive LEFT/RIGHT selection (Task 002A).
+"""Camera discovery and visual selection of dual-device or side-by-side input.
 
-Before the stereo tracking loop opens its two cameras, the operator must be
-able to visually identify every usable camera feed and assign two distinct
-physical cameras to the LEFT and RIGHT roles — without editing config.json,
-knowing OpenCV indexes, or using Git/CLI.
+Before the stereo tracking loop opens its camera input, the operator must be
+able to visually identify the camera feeds and assign left/right views without
+editing config.json. One device can supply both views in side-by-side mode.
 
 Design constraints (see ``docs/instructions/002A_CAMERA_SELECTION_PRETEST.md``):
 
@@ -35,10 +34,10 @@ from typing import Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from stereo_pose.capture.camera import open_camera
+from stereo_pose.capture.camera import SIDE_BY_SIDE, open_camera, split_side_by_side
 from stereo_pose.config import load_config
 
-WINDOW_NAME = "Stereo Pose - camera selection (press number keys: LEFT first, then RIGHT)"
+WINDOW_NAME = "Stereo Pose - camera selection"
 
 # Preview tile geometry (fixed UI constants, not user-facing measurement config).
 TILE_W = 400
@@ -49,11 +48,19 @@ MESSAGE_BAR_LINE_H = 26
 
 KEY_ENTER = 13
 KEY_ESC = 27
-KEY_NONE = 255  # (waitKey() == -1) & 0xFF
+# waitKeyEx exposes backend-specific Return, keypad Enter and Escape codes.
+_KEY_CODES = {
+    10: KEY_ENTER,
+    0xFF0D: KEY_ENTER,    # GTK / X11 Return
+    0xFF8D: KEY_ENTER,    # GTK / X11 keypad Enter
+    0xFF1B: KEY_ESC,
+    0x01000004: KEY_ENTER,  # Qt Return
+    0x01000005: KEY_ENTER,  # Qt keypad Enter
+    0x01000000: KEY_ESC,
+}
 
-INSTRUCTION_LINE = (
-    "Keys: 0-9 assign LEFT then RIGHT | U=undo | R=rescan | ENTER=confirm | Q/ESC=cancel (keep config)"
-)
+INSTRUCTION_LINE = "0-9 choose | B change mode | U undo | R rescan"
+CONFIRM_LINE = "Enter / Space confirm | Q / Esc cancel"
 
 
 @dataclass
@@ -68,10 +75,19 @@ class CameraCandidate:
 
 @dataclass
 class CameraChoice:
-    """A confirmed, distinct LEFT/RIGHT camera index assignment."""
+    """A confirmed pair of views. Side-by-side views share one index."""
 
     left: int
     right: int
+    mode: str = "dual"
+    swap: bool = False
+
+    @property
+    def description(self):
+        if self.mode == SIDE_BY_SIDE:
+            order = "right half / left half" if self.swap else "left half / right half"
+            return f"CAM {self.left} side-by-side | LEFT / RIGHT = {order}"
+        return f"LEFT=CAM {self.left}  RIGHT=CAM {self.right}"
 
 
 @dataclass
@@ -91,23 +107,31 @@ class CameraSelectionSession:
 
     Keys: ``0``-``9`` assign the corresponding usable camera — the first valid
     press fixes LEFT, later presses fix/replace RIGHT (never equal to LEFT);
+    in side-by-side mode one number selects both views and ``x`` swaps them.
     ``u`` undoes the most recent assignment. ``handle_key`` returns a terminal
     action string (``"confirm"`` / ``"cancel"`` / ``"rescan"``) or ``None``.
     """
 
-    def __init__(self, usable_indexes: List[int]):
+    def __init__(self, usable_indexes: List[int], *, mode="dual", swap=False):
         self.usable: List[int] = list(usable_indexes)
         self.left: Optional[int] = None
         self.right: Optional[int] = None
+        self.mode = mode
+        self.swap = swap
         self.message: str = ""
 
     @property
     def complete(self) -> bool:
-        return self.left is not None and self.right is not None and self.left != self.right
+        return (self.left is not None and self.right is not None and
+                (self.mode == SIDE_BY_SIDE or self.left != self.right))
 
     def assign(self, index: int) -> None:
         if index not in self.usable:
             self.message = f"CAM {index} is not available"
+            return
+        if self.mode == SIDE_BY_SIDE:
+            self.left = self.right = index
+            self.message = "Cover a lens to check LEFT / RIGHT | X swaps views"
             return
         if self.left is None:
             self.left = index
@@ -120,7 +144,10 @@ class CameraSelectionSession:
         self.message = f"LEFT = CAM {self.left}   RIGHT = CAM {index} -- press ENTER to confirm"
 
     def undo(self) -> None:
-        if self.right is not None:
+        if self.mode == SIDE_BY_SIDE:
+            self.left = self.right = None
+            self.message = "Choose one side-by-side camera with its number"
+        elif self.right is not None:
             self.right = None
             self.message = f"RIGHT cleared (LEFT still CAM {self.left})"
         elif self.left is not None:
@@ -131,16 +158,37 @@ class CameraSelectionSession:
 
     def handle_key(self, key: int) -> Optional[str]:
         """Apply one key; return a terminal action or ``None`` to continue."""
-        if key < 0 or key == KEY_NONE or key > 255:
+        if 0xFFB0 <= key <= 0xFFB9:  # GTK / X11 keypad digits
+            key = ord("0") + key - 0xFFB0
+        key = _KEY_CODES.get(key, key)
+        if not 0 <= key < 128:
             return None
         ch = chr(key)
-        if ch.isdigit():
+        if "0" <= ch <= "9":
             self.assign(int(ch))
             return None
         if key in (KEY_ENTER, ord(" ")):
             if self.complete:
                 return "confirm"
-            self.message = "assign two different cameras first (number keys), then press ENTER"
+            if not self.usable:
+                self.message = "No usable camera | R to rescan"
+            elif self.mode == SIDE_BY_SIDE:
+                self.message = "Press the CAM number of your stereo module"
+            elif len(self.usable) == 1:
+                self.message = "One camera available | B for a stereo module"
+            else:
+                self.message = "Use the number keys to assign two different cameras, LEFT then RIGHT"
+            return None
+        if ch in ("b", "B"):
+            self.mode = "dual" if self.mode == SIDE_BY_SIDE else SIDE_BY_SIDE
+            self.left = self.right = None
+            self.message = ""
+            if self.mode == SIDE_BY_SIDE and len(self.usable) == 1:
+                self.assign(self.usable[0])
+            return None
+        if ch in ("x", "X") and self.mode == SIDE_BY_SIDE:
+            self.swap = not self.swap
+            self.message = "LEFT / RIGHT views swapped | X swaps again"
             return None
         if ch in ("u", "U"):
             self.undo()
@@ -219,15 +267,20 @@ def release_all(handles: Dict[int, object], release_fn) -> None:
         _safe_release(release_fn, cap)
 
 
-def _draw_tile(frame: Optional[np.ndarray], index: int, session: "CameraSelectionSession") -> np.ndarray:
+def _draw_tile(frame: Optional[np.ndarray], index: int, role: str) -> np.ndarray:
+    tile = np.zeros((TILE_H, TILE_W, 3), dtype=np.uint8)
     if frame is None:
-        tile = np.zeros((TILE_H, TILE_W, 3), dtype=np.uint8)
         cv2.putText(tile, f"CAM {index}: NO SIGNAL", (12, TILE_H // 2),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2, cv2.LINE_AA)
-        return tile
-    tile = cv2.resize(frame, (TILE_W, TILE_H))
-    if tile.ndim == 2:
-        tile = cv2.cvtColor(tile, cv2.COLOR_GRAY2BGR)
+    else:
+        h, w = frame.shape[:2]
+        scale = min(TILE_W / w, TILE_H / h)
+        width, height = max(1, round(w * scale)), max(1, round(h * scale))
+        image = cv2.resize(frame, (width, height))
+        if image.ndim == 2:
+            image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        x, y = (TILE_W - width) // 2, (TILE_H - height) // 2
+        tile[y:y + height, x:x + width] = image
 
     # Label chip: "CAM n" always visible.
     cv2.rectangle(tile, (0, 0), (120, 34), (0, 0, 0), -1)
@@ -235,12 +288,7 @@ def _draw_tile(frame: Optional[np.ndarray], index: int, session: "CameraSelectio
                 0.8, (255, 255, 255), 2, cv2.LINE_AA)
 
     # Role tag + border color: LEFT green, RIGHT blue, unassigned gray.
-    if session.left == index:
-        role, color = "LEFT", (0, 220, 0)
-    elif session.right == index:
-        role, color = "RIGHT", (255, 160, 0)
-    else:
-        role, color = "", (128, 128, 128)
+    color = {"LEFT": (0, 220, 0), "RIGHT": (255, 160, 0)}.get(role, (128, 128, 128))
     if role:
         cv2.rectangle(tile, (TILE_W - 150, TILE_H - 42), (TILE_W, TILE_H - 6), (0, 0, 0), -1)
         cv2.putText(tile, role, (TILE_W - 140, TILE_H - 15), cv2.FONT_HERSHEY_SIMPLEX,
@@ -249,39 +297,62 @@ def _draw_tile(frame: Optional[np.ndarray], index: int, session: "CameraSelectio
     return tile
 
 
+def _start_button_bounds(shape) -> Tuple[int, int, int, int]:
+    height, width = shape[:2]
+    return width - 112, height - 35, width - 12, height - 8
+
+
 def render_canvas(frames: Dict[int, np.ndarray], session: CameraSelectionSession) -> np.ndarray:
     """Compose the preview window: labeled live tiles + status/instruction bar."""
-    usable = session.usable
-    cols = min(TILES_PER_ROW, max(1, len(usable)))
-    rows = max(1, (len(usable) + cols - 1) // cols) if usable else 1
+    if session.mode == SIDE_BY_SIDE and session.complete:
+        index = session.left
+        frame = frames.get(index)
+        left, right = (None, None) if frame is None or frame.shape[1] < 2 else split_side_by_side(
+            frame, swap=session.swap)
+        tiles = [(left, index, "LEFT"), (right, index, "RIGHT")]
+        status = f"Side-by-side | CAM {index} | X swap LEFT / RIGHT"
+    else:
+        tiles = [(frames.get(i), i, "LEFT" if i == session.left else
+                  "RIGHT" if i == session.right else "") for i in session.usable]
+        if not tiles:
+            status = "No usable camera | R rescan"
+        elif session.mode == SIDE_BY_SIDE:
+            status = "Side-by-side | choose one camera"
+        elif len(tiles) < 2:
+            status = "One camera | B for side-by-side stereo"
+        else:
+            status = f"Two cameras | LEFT={session.left}  RIGHT={session.right}"
+
+    cols = min(TILES_PER_ROW, max(1, len(tiles)))
+    rows = max(1, (len(tiles) + cols - 1) // cols)
     grid = np.zeros((rows * TILE_H, cols * TILE_W, 3), dtype=np.uint8)
-    for i, idx in enumerate(usable):
+    for i, (frame, index, role) in enumerate(tiles):
         r, c = divmod(i, cols)
-        tile = _draw_tile(frames.get(idx), idx, session)
+        tile = _draw_tile(frame, index, role)
         grid[r * TILE_H:(r + 1) * TILE_H, c * TILE_W:(c + 1) * TILE_W] = tile
 
     bar_h = MESSAGE_BAR_LINES * MESSAGE_BAR_LINE_H + 10
     canvas = np.zeros((grid.shape[0] + bar_h, grid.shape[1], 3), dtype=np.uint8)
     canvas[: grid.shape[0]] = grid
 
-    status = f"LEFT camera = {session.left if session.left is not None else '?'}   " \
-             f"RIGHT camera = {session.right if session.right is not None else '?'}"
-    if not usable:
-        status = "No usable cameras found. Connect two USB webcams, then press R to rescan."
-    elif len(usable) < 2:
-        status = f"Only {len(usable)} usable camera found (CAM {usable}). " \
-                 f"Connect two USB webcams, then press R to rescan."
-
+    x0, y0, x1, y1 = _start_button_bounds(canvas.shape)
+    width = canvas.shape[1]
+    font = cv2.FONT_HERSHEY_SIMPLEX
     y = grid.shape[0] + 22
-    cv2.putText(canvas, status, (12, y), cv2.FONT_HERSHEY_SIMPLEX,
-                0.68, (255, 255, 255), 2, cv2.LINE_AA)
-    y += MESSAGE_BAR_LINE_H
-    cv2.putText(canvas, INSTRUCTION_LINE, (12, y), cv2.FONT_HERSHEY_SIMPLEX,
-                0.55, (200, 200, 200), 1, cv2.LINE_AA)
-    y += MESSAGE_BAR_LINE_H
-    if session.message:
-        cv2.putText(canvas, session.message[:110], (12, y), cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55, (0, 220, 255), 1, cv2.LINE_AA)
+    for line, scale, color, thickness, available_width in (
+        (status, 0.68, (255, 255, 255), 2, width - 24),
+        (INSTRUCTION_LINE, 0.55, (200, 200, 200), 1, width - 24),
+        (session.message or CONFIRM_LINE, 0.55, (0, 220, 255), 1, x0 - 24),
+    ):
+        text_width = cv2.getTextSize(line, font, scale, thickness)[0][0]
+        scale *= min(1.0, available_width / text_width)
+        cv2.putText(canvas, line, (12, y), font, scale, color, thickness, cv2.LINE_AA)
+        y += MESSAGE_BAR_LINE_H
+    color = (128, 86, 37) if session.complete else (70, 70, 70)
+    cv2.rectangle(canvas, (x0, y0), (x1, y1), color, -1)
+    label_width, label_height = cv2.getTextSize("Start", font, 0.55, 1)[0]
+    label_origin = ((x0 + x1 - label_width) // 2, (y0 + y1 + label_height) // 2)
+    cv2.putText(canvas, "Start", label_origin, font, 0.55, (255, 255, 255), 1, cv2.LINE_AA)
     return canvas
 
 
@@ -314,7 +385,8 @@ def _selection_loop(
             show_fn(render_canvas(frames, session))
             action = session.handle_key(wait_key())
             if action is not None:
-                choice = CameraChoice(session.left, session.right) if action == "confirm" else None
+                choice = (CameraChoice(session.left, session.right, session.mode, session.swap)
+                          if action == "confirm" else None)
                 return action, choice
             iterations += 1
             if max_loop_frames is not None and iterations >= int(max_loop_frames):
@@ -323,8 +395,8 @@ def _selection_loop(
         release_all(probe.handles, release_fn)
 
 
-def save_camera_choice(config_path, left: int, right: int) -> None:
-    """Atomically persist ``camera.left``/``camera.right`` into the config JSON.
+def save_camera_choice(config_path, left: int, right: int, *, mode="dual", swap=False) -> None:
+    """Atomically persist the selected view arrangement into the config JSON.
 
     * unrelated user settings are preserved verbatim;
     * a malformed existing config raises before anything is written;
@@ -334,7 +406,7 @@ def save_camera_choice(config_path, left: int, right: int) -> None:
     """
     p = Path(config_path)
     left, right = int(left), int(right)
-    if left < 0 or right < 0 or left == right:
+    if left < 0 or right < 0 or (mode != SIDE_BY_SIDE and left == right):
         raise ValueError(f"invalid camera choice: left={left}, right={right}")
 
     data: dict = {}
@@ -347,8 +419,16 @@ def save_camera_choice(config_path, left: int, right: int) -> None:
     camera = data.get("camera")
     if not isinstance(camera, dict):
         camera = {}
-    camera["left"] = left
-    camera["right"] = right
+    if mode == SIDE_BY_SIDE:
+        sbs = camera.get("side_by_side")
+        if not isinstance(sbs, dict):
+            sbs = {}
+        camera["side_by_side"] = {**sbs, "index": left, "swap": swap}
+        camera["mode"] = SIDE_BY_SIDE
+    else:
+        camera["left"], camera["right"] = left, right
+        if "mode" in camera:
+            camera["mode"] = "dual"
     data["camera"] = camera
 
     fd, tmp_name = tempfile.mkstemp(prefix=p.name + ".", suffix=".tmp", dir=str(p.parent))
@@ -391,6 +471,10 @@ def run_camera_selection(
         cfg = load_config(config_path if Path(config_path).exists() else None)
     cam_cfg = cfg["camera"]
     sel_cfg = cam_cfg.get("selection", {})
+    mode = cam_cfg.get("mode", "dual")
+    sbs = cam_cfg.get("side_by_side", {})
+    preferred = sbs.get("index") if mode == SIDE_BY_SIDE else None
+    swap = sbs.get("swap", False)
     probe_max_index = int(sel_cfg.get("probe_max_index", 7))
     first_frame_attempts = int(sel_cfg.get("first_frame_attempts", 5))
 
@@ -405,17 +489,36 @@ def run_camera_selection(
         read_fn = lambda cap: cap.read()  # noqa: E731
     if release_fn is None:
         release_fn = lambda cap: cap.release()  # noqa: E731
+    start_clicked = False
     if wait_key is None:
-        wait_key = lambda: cv2.waitKey(30) & 0xFF  # noqa: E731
+        def wait_key():  # noqa: F811
+            nonlocal start_clicked
+            key = cv2.waitKeyEx(30)
+            if start_clicked:
+                start_clicked = False
+                return KEY_ENTER
+            return key
     if show_fn is None:
-        window_initialized = False
+        window_shape = None
+
+        def on_mouse(event, x, y, _flags, _param):
+            nonlocal start_clicked
+            if event == cv2.EVENT_LBUTTONUP and window_shape is not None:
+                x0, y0, x1, y1 = _start_button_bounds(window_shape)
+                start_clicked = x0 <= x <= x1 and y0 <= y <= y1
+
         def show_fn(canvas):  # noqa: F811
-            nonlocal window_initialized
-            if not window_initialized:
+            nonlocal window_shape
+            if window_shape != canvas.shape:
                 from stereo_pose.app.desktop import configure_highgui
-                configure_highgui(WINDOW_NAME,canvas.shape)
-                window_initialized=True
+                configure_highgui(WINDOW_NAME, canvas.shape)
             cv2.imshow(WINDOW_NAME, canvas)
+            if window_shape is None:
+                try:
+                    cv2.setMouseCallback(WINDOW_NAME, on_mouse)
+                except cv2.error as error:
+                    log(f"[camera-pick] mouse confirmation unavailable: {error}")
+            window_shape = canvas.shape
     if destroy_fn is None:
         destroy_fn = cv2.destroyAllWindows
 
@@ -426,31 +529,36 @@ def run_camera_selection(
                 first_frame_attempts=first_frame_attempts, log=None,
             )
             usable = probe.usable_indexes
-            if len(usable) < 2:
+            if len(usable) == 1 and mode != SIDE_BY_SIDE:
                 log(
-                    f"[camera-pick] WARNING: only {len(usable)} usable camera(s) found "
-                    f"(CAM {usable}). Connect the two USB webcams, then rescan."
+                    f"[camera-pick] one video stream (CAM {usable[0]}). "
+                    "For a side-by-side stereo module, press B then Enter."
                 )
+            elif not usable:
+                log("[camera-pick] no usable cameras found. Connect the cameras, then press R.")
             else:
-                log(f"[camera-pick] usable cameras: CAM {usable} — pick LEFT first, then RIGHT")
+                log(f"[camera-pick] usable cameras: CAM {usable} | B changes input mode")
 
-            session = CameraSelectionSession(usable)
+            session = CameraSelectionSession(usable, mode=mode, swap=swap)
+            if preferred in usable:
+                session.assign(preferred)
+            preferred = None
             action, choice = _selection_loop(
                 session, probe, read_fn, release_fn, wait_key, show_fn, max_loop_frames,
             )
             if action == "rescan":
+                mode, swap = session.mode, session.swap
+                preferred = session.left if mode == SIDE_BY_SIDE else None
                 continue
             if action == "confirm" and choice is not None:
                 try:
-                    save_camera_choice(config_path, choice.left, choice.right)
+                    save_camera_choice(
+                        config_path, choice.left, choice.right, mode=choice.mode, swap=choice.swap)
                 except Exception as e:  # noqa: BLE001 — keep previous config, make failure visible
                     log(f"[camera-pick] ERROR: could not save camera choice to {config_path}: {e}")
                     log("[camera-pick] previous config.json left unchanged")
                     return None
-                log(
-                    f"[camera-pick] confirmed and saved: LEFT=CAM {choice.left} "
-                    f"RIGHT=CAM {choice.right} -> {config_path}"
-                )
+                log(f"[camera-pick] confirmed and saved: {choice.description} -> {config_path}")
                 return choice
             log("[camera-pick] cancelled — config.json left unchanged")
             return None

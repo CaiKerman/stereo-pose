@@ -7,7 +7,7 @@ import time
 
 import cv2
 
-from stereo_pose.models import FrameTiming, StereoFramePair
+SIDE_BY_SIDE = "side_by_side"
 
 _BACKEND_CODES = {
     "dshow": cv2.CAP_DSHOW,
@@ -62,6 +62,34 @@ def open_camera(index, width=1280, height=720, fps=30, backend="auto", fourcc="M
     if buffer_size is not None and int(buffer_size) > 0:
         cap.set(cv2.CAP_PROP_BUFFERSIZE, int(buffer_size))
     return cap
+
+
+def split_side_by_side(frame, *, swap=False):
+    """Return the two native-pixel views. An odd center column is the seam."""
+    width = frame.shape[1]
+    eye_width = width // 2
+    left_half = frame[:, :eye_width]
+    right_half = frame[:, width - eye_width:]
+    return (right_half, left_half) if swap else (left_half, right_half)
+
+
+def read_side_by_side_pair(cap, *, swap=False):
+    """Read one device frame and route its left and right halves together."""
+    start_ns = time.perf_counter_ns()
+    ok, frame = cap.read()
+    captured_ns = time.perf_counter_ns()
+    timing = {
+        "host_grab_skew_ms": None,
+        "pair_cycle_ms": (captured_ns - start_ns) / 1e6,
+        "host_midpoint_perf_ns": captured_ns,
+        "wall_timestamp_ns": time.time_ns(),
+    }
+    if not ok or frame is None or frame.shape[1] < 2:
+        return False, None, None, timing
+
+    left, right = split_side_by_side(frame, swap=swap)
+    timing["stream_size"] = (frame.shape[1], frame.shape[0])
+    return True, left, right, timing
 
 
 def read_stereo_pair(left, right, alternate_order=False, frame_index=0):

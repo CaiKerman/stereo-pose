@@ -119,6 +119,12 @@ The application and deterministic tests must not require network access.
 - Do not add automatic GitHub/model downloads.
 - Missing local assets must fail with a clear message.
 
+### Local checks and Windows builds
+
+Run regression tests and Windows builds locally. Record the commands and results
+in the pull request or `TEST_REPORT.md`. GitHub Actions, when explicitly
+requested by the owner, are launched manually with `workflow_dispatch`.
+
 ## 6. Reference implementation
 
 Files under `reference/` are evidence/baseline material.

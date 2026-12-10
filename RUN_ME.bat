@@ -7,9 +7,10 @@ echo ================================================================
 echo Stereo Pose Task003B - camera midpoint XYZ and manual 5 Hz CSV
 echo This test does NOT pip-install the project.
 echo.
-echo A camera selection window opens FIRST: pick your two USB
-echo webcams as LEFT / RIGHT by pressing their CAM numbers,
-echo then press ENTER to confirm.
+echo For a single stereo module, press B in the camera window.
+echo If several cameras are shown, press the module's CAM number.
+echo For two devices, choose LEFT then RIGHT by number.
+echo Press Enter / Space or click Start to confirm.
 echo ================================================================
 echo.
 
