@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import math
-
-from stereo_pose.geometry.projection import MODEL_LABELS
 from dataclasses import dataclass
 from pathlib import Path
+
+import cv2
+import numpy as np
+from stereo_pose.geometry.projection import MODEL_LABELS
 
 
 @dataclass(frozen=True)
@@ -13,6 +15,13 @@ class Action:
     key: int
     label: str
     enabled: bool = True
+
+
+@dataclass(frozen=True)
+class PersonReadout:
+    person_id: int
+    visible: bool
+    rows: list
 
 
 class PendingAction:
@@ -82,14 +91,28 @@ def coordinate_label(registration):
     return f'已标定坐标系：{registration["name"]}'
 
 
+def annotate_people(images, people):
+    """Label the same subject on the two annotated previews."""
+    for person_id, person in people.items():
+        anchors = np.flatnonzero(np.isfinite(person.points_mm[:, 0]))
+        for image, detection in zip(images, (person.left, person.right)):
+            points = detection.points[anchors]
+            label = f'#{person_id}'
+            font = cv2.FONT_HERSHEY_SIMPLEX
+            (width, _), _ = cv2.getTextSize(label, font, .65, 2)
+            x = int(np.clip(np.median(points[:, 0]), 0, max(0, image.shape[1] - width - 2)))
+            y = int(np.clip(points[:, 1].min() - 8, 16, max(16, image.shape[0] - 3)))
+            cv2.putText(image, label, (x, y), font, .65, (25, 25, 25), 4, cv2.LINE_AA)
+            cv2.putText(image, label, (x, y), font, .65, (255, 255, 255), 2, cv2.LINE_AA)
+
+
 def tracking_view(rows, registration, *, calibrated, recording, record_status, smoothing,
                   cameras, fps, details=(), warnings=(), notice='', calibration_file=None, model=None,
                   focus=False, static=False, annotated=False, recording_ready=False, validation_ready=False,
-                  window_s=0.5):
-    hint = ('「读取运行标定」可恢复文件中的坐标系与原点。' if calibrated else
-            '请读取运行标定，或进入「双目标定」采集和计算。')
+                  window_s=0.5, people=(), other_ids=(), matched_count=0, detected_count=0):
+    hint = '' if calibrated else '请读取运行标定，或进入「双目标定」采集和计算。'
     if not rows:
-        hint += ' 可从「测量设置」选择坐标表要显示的测量点。'
+        hint = f'{hint} 可从「测量设置」选择坐标表要显示的测量点。'.strip()
     calibration_label = Path(calibration_file).name if calibration_file else '未加载 NPZ'
     model_label = MODEL_LABELS.get(model, '')
     if calibration_label == '双目标定.npz':
@@ -109,9 +132,16 @@ def tracking_view(rows, registration, *, calibrated, recording, record_status, s
         mode_text = '平滑关闭'
     if focus:
         mode_text += ' · 峰值对焦'
+    cells = readout_cells(rows, registration)
+    panels = [PersonReadout(person.person_id, person.visible,
+                             cells if index == 0 else readout_cells(person.rows, registration))
+              for index, person in enumerate(people)]
+    frame_label = coordinate_label(registration)
+    if panels or detected_count > 1:
+        frame_label += f' · 已配对 {matched_count} 人'
     return {'mode':'tracking', 'title':'实时测量',
         'summary':f'左相机 {cameras[0]} / 右相机 {cameras[1]}  ·  {fps}  ·  {mode_text}  ·  NPZ：{calibration_label}',
-        'hint':hint, 'frame':coordinate_label(registration), 'rows':readout_cells(rows,registration),
+        'hint':hint, 'frame':frame_label, 'rows':cells, 'people':panels, 'other_ids':other_ids,
         'details':'\n'.join(([f'当前标定 NPZ：{calibration_file or "未加载"}'] + list(map(str, details)))), 'warnings':'\n'.join(map(str,warnings)),
         'notice':notice, 'record_status':record_status, 'progress':None,
         'actions': [

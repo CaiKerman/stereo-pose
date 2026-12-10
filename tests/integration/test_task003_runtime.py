@@ -13,6 +13,8 @@ from stereo_pose.app.runner import run
 from stereo_pose.geometry import StereoTriangulator
 from stereo_pose.calibration.package import activate_calibration, save_registered, read_bundle
 from stereo_pose.coordinates.rigid import RigidTransform
+from stereo_pose.pose.estimator import PoseDetection
+from tests.unit.test_stereo_people import pose_at
 from tests.unit.test_world_alignment import synthetic_calibration
 
 
@@ -32,7 +34,8 @@ class TestTrackingLifecycle(unittest.TestCase):
             q=np.c_[xyz,np.ones(17)]@P.T;return q[:,:2]/q[:,2:]
         self.L=proj(self.tri.P1);self.R=proj(self.tri.P2);self.image=np.zeros((720,1280,3),np.uint8)
 
-    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None, packed_frame=None, settings=None):
+    def execute(self, keys, calibration_solve=None, world_result=None, native=False, selected_npz=None, confirm_npz=True, saved_npz=None, confirm_save_npz=True, projection_controls=False, right_width=None, packed_frame=None, settings=None, pose_frames=None,
+                device_reported_size=(1280, 720), secondary_request=None):
         from stereo_pose.app.measurements import append_readout
         self.readout_registrations = []
         def draw_readout(canvas, rows, registration, *args, **kwargs):
@@ -42,8 +45,13 @@ class TestTrackingLifecycle(unittest.TestCase):
         self.estimator_for_test = estimator
         for result in results:result.plot.return_value=self.image.copy()
         estimator.infer_pair.return_value=results
-        estimator.best_person.side_effect=lambda result:(self.L if result is results[0] else self.R,np.ones(17),0,1)
-        camera=Mock();camera.get.side_effect=lambda k: {3:1280,4:720,5:30}.get(k,0)
+        def detected(result):
+            eye = 0 if result is results[0] else 1
+            if pose_frames is None:
+                return [PoseDetection(0, (self.L, self.R)[eye], np.ones(17))]
+            return pose_frames[estimator.infer_pair.call_count - 1][eye]
+        estimator.people.side_effect = detected
+        camera=Mock();camera.get.side_effect=lambda k: {3:device_reported_size[0],4:device_reported_size[1],5:30}.get(k,0)
         if packed_frame is not None:
             camera.read.return_value = True, packed_frame
         calibrator=Mock();calibrator.active=False
@@ -89,6 +97,7 @@ class TestTrackingLifecycle(unittest.TestCase):
             display.confirm_npz_overwrite.return_value=confirm_save_npz
             display.edit_measurement_settings.return_value=settings
             display.closed=False
+            display.requested_secondary = secondary_request
             self.display_for_test=display
         count={'i':0};clock={'t':0}
         def pair(*a,**kw):
@@ -220,6 +229,68 @@ class TestTrackingLifecycle(unittest.TestCase):
         self.assertEqual(meta['filtering']['window_s'], .5)
         self.assertEqual(self.display_for_test.show.call_args.kwargs['view']['rows'], [])
 
+    def test_two_person_tables_keep_independent_history_when_detection_order_reverses(self):
+        self.cfg['readout']['display_joints'] = ['nose']
+        positions = [(-390., -25., 1700.), (360., 125., 2100.)]
+        moved = [(-375., -20., 1720.), (350., 125., 2150.)]
+        pose_frames = [
+            ([pose_at(self.tri.P1, position, i) for i, position in enumerate(positions)],
+             [pose_at(self.tri.P2, position, i) for i, position in enumerate(reversed(positions))]),
+            ([pose_at(self.tri.P1, position, i) for i, position in enumerate(reversed(moved))],
+             [pose_at(self.tri.P2, position, i) for i, position in enumerate(moved)]),
+        ]
+        self.execute([ord('s'), ord('q')], native=True, pose_frames=pose_frames)
+        views = [call.kwargs['view'] for call in self.display_for_test.show.call_args_list]
+        for view in views:
+            self.assertEqual([person.person_id for person in view['people']], [1, 2])
+            self.assertIn('已配对 2 人', view['frame'])
+        self.assertEqual([person.rows[0][1] for person in views[0]['people']], ['1700.0', '2100.0'])
+        self.assertEqual([person.rows[0][1] for person in views[1]['people']], ['1710.0', '2125.0'])
+        manifest = next((self.root / '用户数据' / '诊断').glob('*/manifest.json'))
+        poses = json.loads(manifest.read_text())['pose']
+        self.assertEqual([poses[side]['chosen_person_index'] for side in ('left', 'right')], [0, 1])
+
+    def test_third_person_selection_keeps_the_two_table_layout(self):
+        positions = [(-390., -25., 1700.), (360., 125., 2100.), (500., -165., 2470.)]
+        first = ([pose_at(self.tri.P1, position, i) for i, position in enumerate(positions)],
+                 [pose_at(self.tri.P2, position, i) for i, position in enumerate(reversed(positions))])
+        self.execute([ord('q')], native=True, pose_frames=[first], secondary_request=3)
+        view = self.display_for_test.show.call_args.kwargs['view']
+        self.assertEqual([person.person_id for person in view['people']], [1, 3])
+        self.assertEqual(view['other_ids'], (2, 3))
+        self.assertIn('已配对 3 人', view['frame'])
+
+    def test_recording_keeps_the_primary_subject_when_that_person_leaves(self):
+        positions = [(-390., -25., 1700.), (360., 125., 2100.)]
+        first = ([pose_at(self.tri.P1, position, i) for i, position in enumerate(positions)],
+                 [pose_at(self.tri.P2, position, i) for i, position in enumerate(reversed(positions))])
+        second_only = ([pose_at(self.tri.P1, positions[1], 0)],
+                       [pose_at(self.tri.P2, positions[1], 0)])
+        self.execute([ord('t'), 0, 0, 0, 0, 0, ord('q')], native=True,
+                     pose_frames=[first] + [second_only] * 6)
+        view = self.display_for_test.show.call_args.kwargs['view']
+        self.assertEqual([person.person_id for person in view['people']], [1, 2])
+        self.assertFalse(view['people'][0].visible)
+        self.assertTrue(view['people'][1].visible)
+        session = next((self.root/'recordings').glob('session_*'))
+        meta = json.loads((session/'session.json').read_text())
+        self.assertEqual(meta['person_id_at_start'], 1)
+        with (session/'joints.csv').open(encoding='utf-8-sig') as stream:
+            records = list(csv.DictReader(stream))
+        self.assertTrue(records)
+        self.assertTrue(all(row['world_filtered_mm_x'] == '' for row in records))
+
+    def test_world_restore_uses_decoded_dimensions_even_if_driver_reports_another_size(self):
+        aligned = save_registered(self.cal, {'name': 'SHOP FLOOR',
+            'transform': RigidTransform(np.eye(3), [25., 0., 0.]),
+            'metadata': {'mode': 'world', 'up_confirmed': True}}, self.root/'cal', self.root)
+        self.cfg['stereo']['explicit_file'] = str(aligned)
+        self.execute([ord('t'), ord('q')], native=True, device_reported_size=(640, 480))
+        self.assertIn('SHOP FLOOR', self.display_for_test.show.call_args.kwargs['view']['frame'])
+        meta = json.loads(next((self.root/'recordings').glob('session_*/session.json')).read_text())
+        self.assertEqual(meta['coordinate_frame'], 'SHOP FLOOR')
+        self.assertEqual(meta['world']['t_wc_mm'], [25., 0., 0.])
+
     def test_reading_a_legacy_runtime_calibration_without_image_size(self):
         legacy = self.root / 'legacy.npz'
         bundle = read_bundle(self.cal)
@@ -322,7 +393,7 @@ class TestTrackingLifecycle(unittest.TestCase):
         self.execute([ord('l'),ord('q')],native=True,selected_npz=str(other))
         self.assertEqual(Path(self.args.config).read_bytes(),before)
         self.display_for_test.confirm_calibration_file.assert_not_called()
-        self.assertIn('分辨率',self.display_for_test.notify.call_args.args[0])
+        self.assertIn('尺寸',self.display_for_test.notify.call_args.args[0])
         self.assertIn(self.cal.name,self.display_for_test.show.call_args_list[-1].kwargs['view']['summary'])
 
     def test_cancel_npz_picker_or_confirmation_keeps_current_selection(self):

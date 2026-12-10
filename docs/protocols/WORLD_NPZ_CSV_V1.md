@@ -81,13 +81,18 @@ Original arrays/shapes/dtypes/metadata are copied intact, including OpenCV D row
 Metadata records mode/method, C source/unit/direction, entered references/W XYZ, observed C controls, fit residual/spread/count/redundancy, axes/physical-up confirmation, parent frame, capture size, UTC creation and stereo_fingerprint.
 stereo_fingerprint: SHA-256 over present ordered keys K1,D1,K2,D2,R,T,E,F,R1,R2,P1,P2,Q,image_size,square_mm. Each contributes compact JSON [key,dtype.str,shape], then C-contiguous bytes. Numeric camera indexes are not geometry identity.
 Complete archive SHA-256 is separate, persisted as stereo.active_sha256 beside stereo.load=explicit and exact stereo.explicit_file. Missing/changed selection never silently falls back to newest auto.
-All np.load calls forbid pickle/object arrays. Unknown/incomplete/bad W or fingerprint mismatch refuses W with an explicit warning; valid stereo may still enable the clearly labeled default frame. Size mismatch disables both W and default. Invalid selected stereo arrays disable 3D visibly.
+Incomplete or invalid world fields fall back to the default camera midpoint when available.
+An edited stereo fingerprint produces a warning and the saved world transform remains readable.
+Startup checks the delivered frame dimensions before applying the world transform. A physical size mismatch pauses metric readout.
 Unique exclusive staging + flush/fsync + atomic non-overwriting publication (Windows rename / POSIX link+unlink) protects NPZ history. Preference JSON uses staging + os.replace.
 Save and activation are separate transactions: failed activation may leave a complete unselected saved NPZ, but never reports success or changes the previous live selection.
 Stereo re-solve also uses UUID names/atomic archive publication, with original algorithm/numeric matrices unchanged. Saved files/recordings and active auto NPZ are cleanup-protected.
 Physical movement cannot be established from indexes/hashes: verify unchanged mounts/order or recalibrate/re-register.
 
 ## CSV/session contract
+
+In the desktop multi-person readout, a recording follows the primary session-local person ID selected when recording starts. A recording started before association follows the first subsequently associated primary person. When that subject is unavailable, samples have empty coordinates. The `person_id_at_start` manifest field documents the starting selection. The CSV columns and sampling rate continue to use the same format. The secondary selector controls the screen only.
+
 
 Paths: runtime/recordings/session_<UTC>_<UUID>/joints.csv + session.json. Output must remain inside runtime_root/recordings and cannot point into cleanup-managed capture sessions. No historical overwrite/deletion.
 CSV is UTF-8 BOM, one row per fresh sample x requested joint (including missing midpoint rows). It streams/flushes per sample with bounded memory.

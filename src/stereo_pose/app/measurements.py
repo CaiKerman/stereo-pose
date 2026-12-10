@@ -8,15 +8,17 @@ from stereo_pose.quality import aggregate_bucket, classify_joint
 
 def measure_frame(*, selected_joints, readout_joints, triangulator, points_left, points_right,
                   conf_left, conf_right, kp_conf, qcfg, speed_gate, smoother, t_s,
-                  frame_index, wall_timestamp_ns, pair_timing, calib_path):
+                  frame_index, wall_timestamp_ns, pair_timing, calib_path, person_id=None):
     """Process union once, then project legacy counts/means onto original selection."""
     accepted={}; verdicts={}; geometry={}
-    missing=points_left is None or points_right is None
+    count = 0 if points_left is None or points_right is None else min(
+        len(points_left), len(points_right), len(conf_left), len(conf_right))
     names=list(dict.fromkeys(list(selected_joints)+[x for x in readout_joints if x != 'eye_midpoint']))
     if 'eye_midpoint' in readout_joints:
         names.extend(eye for eye in ('left_eye', 'right_eye') if eye not in names)
     for name in names:
         i=JOINT_INDEX[name]; geom=None
+        missing = i >= count
         cl=0. if missing else float(conf_left[i]); cr=0. if missing else float(conf_right[i])
         if triangulator is not None and not missing and cl >= kp_conf and cr >= kp_conf:
             geom=triangulator.triangulate_with_quality(points_left[i],points_right[i])
@@ -24,13 +26,14 @@ def measure_frame(*, selected_joints, readout_joints, triangulator, points_left,
                          qcfg=qcfg,missing_pose=missing,calibration_available=triangulator is not None)
         if v.accepted:
             raw=np.asarray(geom['xyz_mm'],dtype=float)
-            ok,speed=speed_gate.check(name,raw,t_s)
+            history_key = (person_id, name) if person_id is not None else name
+            ok,speed=speed_gate.check(history_key,raw,t_s)
             if not ok:
                 v=classify_joint(name,conf_l=cl,conf_r=cr,keypoint_confidence=kp_conf,geometry=geom,
                                  qcfg=qcfg,speed_result=(False,speed))
             else:
                 v.metrics['speed_mm_s']=float(speed)
-                filtered=smoother.update(name,raw,t_s)
+                filtered=smoother.update(history_key,raw,t_s)
                 accepted[name]=FilteredJoint3D(name,filtered.tolist(),raw.tolist(),
                     JointQuality(float(v.metrics['score']),float(geom['epipolar_error_px']),
                                  float(geom['reprojection_error_mean_px']),float(geom['reprojection_error_max_px']),float(speed)),

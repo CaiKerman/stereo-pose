@@ -6,7 +6,9 @@ Normal headless regression is tests/unit/test_desktop_presentation.py instead.
 from __future__ import annotations
 import json
 import tempfile
+import time
 import unittest
+from threading import Event
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -15,7 +17,7 @@ import numpy as np
 
 from stereo_pose.app.camera_page import CameraPage
 from stereo_pose.app.desktop import DesktopDisplay
-from stereo_pose.app.presentation import tracking_view, calibration_view
+from stereo_pose.app.presentation import PersonReadout, calibration_view, tracking_view
 from stereo_pose.app.world_form import WorldForm
 from stereo_pose.app.world_setup import run_world_setup
 from stereo_pose.calibration.package import load_readout_registration, read_bundle
@@ -200,6 +202,88 @@ class NativeSmoke(unittest.TestCase):
         self.assertEqual(self.ui.show(pair=(self.image,self.image), view=self.view), 255)
         self.assertIs(self.ui.tree.winfo_toplevel(), self.ui.root)
         self.assertTrue(self.ui.tree.winfo_ismapped())
+
+    def test_rescan_survives_an_input_change_during_a_preview_read(self):
+        cfg = load_config()['camera']
+        cfg['selection']['probe_max_index'] = 0
+        packed = np.hstack((self.image, self.image))
+        preview_started = Event()
+        calls = []
+        first = Mock()
+        second = Mock()
+
+        def first_read():
+            if first.read.call_count > 1:
+                preview_started.set()
+                time.sleep(.055)
+            return True, packed
+
+        first.read.side_effect = first_read
+        second.read.return_value = True, packed
+        page = CameraPage(self.ui, cfg)
+
+        def drive():
+            if preview_started.is_set() and not calls:
+                page.module_radio.invoke()
+                page.rescan.invoke()
+                calls.append('rescan')
+            if calls and second.read.called and page.start.instate(['!disabled']):
+                page.start.invoke()
+                return
+            self.ui.root.after(5, drive)
+
+        timer = self.ui.root.after(2500, self.ui._request_close)
+        self.ui.root.after(0, drive)
+        with patch('stereo_pose.app.camera_page.open_probe_camera', side_effect=[first, second]) as opens:
+            choice = page.run()
+        self.ui.root.after_cancel(timer)
+        self.assertEqual(opens.call_count, 2)
+        self.assertIsNotNone(choice)
+        self.assertEqual(choice.mode, 'side_by_side')
+        first.release.assert_called_once()
+        second.release.assert_called_once()
+        self.ui.close_page(page.frame)
+
+    def test_two_tables_fit_wide_and_narrow_and_third_selection_clears_old_values(self):
+        def view(second_id):
+            other = [{**self.rows[0], 'camera_filtered_mm': [10 * second_id, 20, 30]}]
+            return tracking_view(
+                self.rows, None, calibrated=True, recording=False, record_status='未录制',
+                smoothing=True, cameras=(1, 2), fps='30fps',
+                people=[PersonReadout(1, True, self.rows), PersonReadout(second_id, True, other)],
+                other_ids=(2, 3), matched_count=3,
+            )
+
+        tables = self.ui.coordinates
+        for width, height, wide in ((1100, 760, True), (585, 875, False), (520, 420, True)):
+            with self.subTest(width=width):
+                self.ui.root.geometry(f'{width}x{height}')
+                self.ui.show(pair=(self.image, self.image), view=view(2))
+                self.ui.root.update_idletasks()
+                first, second = tables.primary.frame, tables.secondary.frame
+                self.assertTrue(first.winfo_ismapped())
+                self.assertTrue(second.winfo_ismapped())
+                self.assertTrue(tables.primary.tree.winfo_ismapped())
+                self.assertTrue(tables.secondary.tree.winfo_ismapped())
+                if wide:
+                    self.assertEqual(first.winfo_y(), second.winfo_y())
+                    self.assertGreater(second.winfo_x(), first.winfo_x())
+                    self.assertLessEqual(second.winfo_x() + second.winfo_width(), tables.frame.winfo_width())
+                else:
+                    self.assertEqual(first.winfo_x(), second.winfo_x())
+                    self.assertGreater(second.winfo_y(), first.winfo_y())
+        self.assertTrue(tables.selector.winfo_ismapped())
+        tables.selector.current(1)
+        tables.selector.event_generate('<<ComboboxSelected>>')
+        self.ui.root.update()
+        self.assertEqual(self.ui.requested_secondary, 3)
+        self.assertEqual(tables.secondary.tree.get_children(), ())
+        self.ui.show(pair=None, view=view(2))
+        self.assertEqual(tables.secondary.tree.get_children(), ())
+        self.ui.show(pair=None, view=view(3))
+        item = tables.secondary.tree.get_children()[0]
+        self.assertEqual(tables.secondary.tree.item(item, 'values')[1], '30.0')
+        self.assertIn('1 号', tables.primary.title.cget('text'))
 
     def test_settings_clicks_apply_point_subset_and_duration(self):
         def edit():

@@ -11,6 +11,7 @@ from collections import deque
 
 import cv2
 
+from stereo_pose.app.coordinate_readouts import CoordinateReadouts
 from stereo_pose.app.presentation import PendingAction, fit_size, initial_size
 
 
@@ -19,6 +20,8 @@ HELP = '''相机与实时测量
 使用「程序 → 更换相机」返回设备选择。拖动画面与下方表格之间的分隔条可调整比例。
 「测量设置 → 测量点与平滑」可设置坐标表项目和时间窗口。默认使用过去 0.5 秒有效坐标的中位数。
 只有状态为「有效」的坐标可用于测量。双眼中点取两个眼点的几何中点。
+两人配对后各有一块坐标表。多人时通过第二块表的下拉菜单选择对象。
+「高级工具 → 显示识别叠加」在左右画面显示对应的对象编号。
 
 双目标定
 让完整棋盘同时出现在左右画面中。每换一个明显不同的姿态，保持静止，程序自动采样。
@@ -33,7 +36,7 @@ HELP = '''相机与实时测量
 默认相机中点的 +Z 向上依赖相机水平正立安装。
 
 录制
-在测量页开始、停止录制后，点击「保存录制」将本次坐标记录存入用户数据。
+开始录制后会锁定主测量对象。点击「停止录制」和「保存录制」将记录存入用户数据。
 '''
 
 
@@ -329,15 +332,9 @@ class DesktopDisplay:
         table=ttk.Frame(self.tabs);table.rowconfigure(1,weight=1);table.columnconfigure(0,weight=1)
         self.frame_label=ttk.Label(table,padding=(8,6),wraplength=900)
         self.frame_label.grid(row=0,column=0,columnspan=2,sticky='ew')
-        self.tree=ttk.Treeview(table,columns=('joint','x','y','z','state','reason'),show='headings',height=6)
-        for name,label,w in [('joint','测量点',120),('x','X / mm',90),('y','Y / mm',90),('z','Z / mm',90),('state','状态',150),('reason','说明',220)]:
-            self.tree.heading(name,text=label);self.tree.column(name,width=w,minwidth=60,stretch=True)
-        self.tree.tag_configure('bad',foreground='#9a5e00');self.tree.tag_configure('ok',foreground='#12633b')
-        self.tree.grid(row=1,column=0,sticky='nsew')
-        vs=ttk.Scrollbar(table,orient='vertical',command=self.tree.yview);vs.grid(row=1,column=1,sticky='ns')
-        hs=ttk.Scrollbar(table,orient='horizontal',command=self.tree.xview);hs.grid(row=2,column=0,sticky='ew')
-        self.tree.configure(yscrollcommand=vs.set,xscrollcommand=hs.set)
-        self.table_scrollbars=(vs,hs)
+        self.coordinates = CoordinateReadouts(table, ttk, self.scale)
+        self.coordinates.frame.grid(row=1, column=0, sticky='nsew')
+        self.tree = self.coordinates.primary.tree
         self.calibration_help,calibration_help_text=scroll_text(table,tk,ttk)
         set_text(calibration_help_text,
             '① 完整棋盘格同时出现在左右画面，保持静止，等待自动采样。\n\n'
@@ -428,8 +425,7 @@ class DesktopDisplay:
         self.summary.configure(text='正在连接相机并加载人体姿态模型…')
         self.info.configure(text='')
         self.frame_label.configure(text='')
-        for item in self.tree.get_children():
-            self.tree.delete(item)
+        self.coordinates.clear()
         self.projection_bar.grid_remove()
         self.pair.render((None, None))
         self._preview_index = None
@@ -445,6 +441,10 @@ class DesktopDisplay:
         from stereo_pose.app.measurement_settings import edit_measurement_settings
 
         return edit_measurement_settings(self, selected, defaults, enabled, window_s)
+
+    @property
+    def requested_secondary(self):
+        return self.coordinates.requested_secondary
 
     def _wrap_info(self,event=None):
         width=max(200,self.root.winfo_width()-40)
@@ -510,18 +510,22 @@ class DesktopDisplay:
             calibration=self.mode=='calibration'
             self.tabs.tab(0,text='采样指导' if calibration else '实时坐标')
             if calibration:
-                self.tree.grid_remove()
-                for bar in self.table_scrollbars:bar.grid_remove()
+                self.coordinates.frame.grid_remove()
                 self.calibration_help.grid(row=1,column=0,sticky='nsew')
             else:
-                self.calibration_help.grid_remove();self.tree.grid()
-                for bar in self.table_scrollbars:bar.grid()
+                self.calibration_help.grid_remove()
+                self.coordinates.frame.grid()
         if view.get('projection_options') is None:
             self.projection_bar.grid_remove()
         else:
             self.projection_bar.grid()
         self.title.configure(text=view['title']);self.summary.configure(text=view['summary'])
-        self.info.configure(text=view['hint']);self.frame_label.configure(text=view['frame'])
+        if view['hint']:
+            self.info.configure(text=view['hint'])
+            self.info.grid()
+        else:
+            self.info.grid_remove()
+        self.frame_label.configure(text=view['frame'])
         notices = [text for text in (self.notice, view.get('notice', ''), view['warnings']) if text]
         record_status = view['record_status']
         short_status = record_status.split(' | ', 1)[0]
@@ -535,12 +539,8 @@ class DesktopDisplay:
             self.progress.configure(value=view['progress'])
         self._refresh_status()
         set_text(self.detail_text, '\n'.join([record_status, *notices, view['details']]))
-        cells=view['rows']
-        children=self.tree.get_children()
-        while len(children)<len(cells):
-            self.tree.insert('','end');children=self.tree.get_children()
-        for item,values in zip(children,cells):self.tree.item(item,values=values,tags=('ok' if values[4]=='有效' else 'bad',))
-        for item in children[len(cells):]:self.tree.delete(item)
+        if self.mode == 'tracking':
+            self.coordinates.show(view['rows'], view.get('people', ()), view.get('other_ids', ()))
         if pair is not None:
             self.pair.render(pair)
         try:

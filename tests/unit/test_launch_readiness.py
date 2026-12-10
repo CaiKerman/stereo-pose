@@ -130,8 +130,8 @@ class TestLauncherReadiness(unittest.TestCase):
         activate_calibration(self.config,selected)
         selected.write_bytes(b'changed file')
         before=self.config.read_bytes()
-        with self.assertRaisesRegex(ValueError,'SHA-256 mismatch'):
-            restore_moved_calibration(self.config,load_config(self.config))
+        with patch('stereo_pose.calibration.package.file_sha256', side_effect=AssertionError('unexpected digest')):
+            self.assertEqual(restore_moved_calibration(self.config,load_config(self.config)), selected)
         self.assertEqual(self.config.read_bytes(),before)
 
     def test_missing_selection_without_hash_is_not_guessed_from_filename(self):

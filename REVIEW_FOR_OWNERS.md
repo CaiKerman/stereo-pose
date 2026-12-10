@@ -1,3 +1,9 @@
+# Task008 · 多人坐标复查
+
+- 继续在原桌面改进分支审核。[PR #13](https://github.com/CaiKerman/stereo-pose/pull/13)
+- 现场验证两人相互遮挡以及同高交叉时的配对效果。编号基于当前会话的双目几何与短时位置，长时间遮挡或缺少几何区分时可能重新编号。
+- 复查后的模拟和原生控件验证详见 TEST_REPORT.md。Windows 实机和安装包验证仍待完成。
+
 # Task008 · 桌面操作验收
 
 - 已测试的实现提交为 `1d3d9f954ede0237b37c2fa34911ace0143c849a`，基线为 `74084e0`。[PR #13](https://github.com/CaiKerman/stereo-pose/pull/13)

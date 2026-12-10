@@ -46,7 +46,7 @@ class TestLivePreview(unittest.TestCase):
 
         estimator = Mock()
         estimator.infer_pair.side_effect = infer
-        estimator.best_person.return_value = None, None, None, 0
+        estimator.people.return_value = []
         publisher = Mock()
         publisher.publish.side_effect = published.append
         camera = Mock()

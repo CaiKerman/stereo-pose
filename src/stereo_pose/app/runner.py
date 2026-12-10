@@ -36,11 +36,11 @@ from stereo_pose.app.measurements import measure_frame, make_readout, append_rea
 from stereo_pose.app.measurement_settings import MeasurementSettings
 from stereo_pose.app.world_setup import run_world_setup
 from stereo_pose.app.desktop import create_display, focus_peaking
-from stereo_pose.app.presentation import tracking_view, calibration_view
+from stereo_pose.app.presentation import PersonReadout, annotate_people, calibration_view, tracking_view
 from stereo_pose.calibration.package import load_readout_registration, activate_calibration, file_sha256, read_bundle, validate_stereo_bundle, export_calibration_npz
 from stereo_pose.filtering import JointSmoother
 from stereo_pose.geometry import StereoTriangulator
-from stereo_pose.joints import resolve_joints
+from stereo_pose.joints import JOINT_NAMES, resolve_joints
 from stereo_pose.diagnostics.joint_diagnostics import format_diagnostic_summary
 from stereo_pose.diagnostics.snapshot import SnapshotPose, save_snapshot
 from stereo_pose.outputs import build_publisher
@@ -48,6 +48,7 @@ from stereo_pose.outputs.csv_recorder import CsvRecorder
 from stereo_pose.outputs.v1_message import to_v1_message
 from stereo_pose.persistence.workspace import ArtifactWorkspace
 from stereo_pose.pose import PoseEstimator, resolve_device
+from stereo_pose.pose.people import StereoPeople
 from stereo_pose.quality import TemporalSpeedGate
 from stereo_pose.validation import (
     MetricValidationError,
@@ -127,15 +128,6 @@ def build_menu_lines(
         ]
     )
     return list(alarms) + lines
-
-
-def _capture_image_size(left, right, requested):
-    """Return the actual capture resolution, falling back to the requested size."""
-    def _size(cap):
-        w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        return (w, h) if w > 0 and h > 0 else None
-    return _size(left) or _size(right) or (int(requested[0]), int(requested[1]))
 
 
 def inspect_npz_for_live_load(path, active_size, *, board, fps, camera_indexes):
@@ -407,9 +399,7 @@ def _run(args, cfg, resources, display):
     first_pair = None
     stream_size = None
     camera_labels = camera_indexes
-    if sbs is None:
-        active_size = _capture_image_size(left, right, requested_size)
-    else:
+    if sbs is not None:
         attempts = max(1, int(c.get("selection", {}).get("first_frame_attempts", 5)))
         for _ in range(attempts):
             try:
@@ -445,19 +435,19 @@ def _run(args, cfg, resources, display):
     current_modes = update_camera_context()
     settings_warnings, settings_mismatch = _camera_mode_issues(calib_path, current_modes)
 
-    if calib_path is not None:
-        registration, world_warnings = load_readout_registration(calib_path, active_size)
-        compatibility_warnings = _report_calibration_compatibility(
-            calib_path, active_size, (s["board_cols"], s["board_rows"]),
+    # Driver property values can lag behind the negotiated frame dimensions.
+    registration_size = None
+
+    def restore_coordinates(image_size):
+        restored, warnings = load_readout_registration(calib_path, image_size)
+        compatibility = _report_calibration_compatibility(
+            calib_path, image_size, (s["board_cols"], s["board_rows"]),
             fps=float(c["fps"]), camera_indexes=camera_indexes)
-        if desktop_session:
-            world_warnings.extend(compatibility_warnings)
-        for warning in world_warnings: print("[world]", warning)
-        if registration is not None:
-            if registration['metadata'].get('mode') == 'camera_midpoint':
-                print("[coordinates] DEFAULT camera_midpoint: optical-center midpoint=0; +X forward, +Y right->left, +Z assumed up (level/upright cameras; W=physical alignment)")
-            else:
-                print("[world] RESTORED", registration["name"], "| confirm physical cameras/mounting unchanged; file/index cannot prove this")
+        for warning in warnings:
+            print('[coordinates]', warning)
+        if restored is not None:
+            print('[coordinates] ACTIVE', restored['name'])
+        return restored, [*warnings, *compatibility] if desktop_session else warnings
 
     smoother = JointSmoother(
         enabled=scfg.get("enabled", True),
@@ -588,31 +578,80 @@ def _run(args, cfg, resources, display):
             pose_warning = f'人体识别不可用：{error}'
             print('[pose]', pose_warning)
 
-    def process_tracking(frame_id, left_frame, right_frame, timing, draw_overlay):
+    people = StereoPeople()
+    primary_id = secondary_id = recording_person_id = None
+
+    def process_tracking(frame_id, left_frame, right_frame, timing, draw_overlay, secondary_request):
+        nonlocal primary_id, secondary_id, recording_person_id
         images = None
-        if estimator is None:
-            pose_l = pose_r = (None, None, None, 0)
-        else:
+        left_people, right_people = [], []
+        if estimator is not None:
             res_l, res_r = estimator.infer_pair(left_frame, right_frame)
-            pose_l, pose_r = estimator.best_person(res_l), estimator.best_person(res_r)
-            if draw_overlay:
-                images = res_l.plot(), res_r.plot()
+            left_people, right_people = estimator.people(res_l), estimator.people(res_r)
+
+        tracked = people.update(left_people, right_people, measurement_tri, kp_conf, qcfg, t_filter_s)
+        for expired in tracked.expired_ids:
+            for joint in JOINT_NAMES:
+                key = (expired, joint)
+                smoother.reset(key)
+                speed_gate.reset(key)
+
+        if recorder.active and recording_person_id is not None:
+            primary_id = recording_person_id
+        elif primary_id not in tracked.known_ids:
+            primary_id = next(iter(tracked.people), next(iter(tracked.known_ids), None))
+        if recorder.active and recording_person_id is None:
+            recording_person_id = primary_id
+
+        others = [person_id for person_id in tracked.known_ids if person_id != primary_id]
+        if secondary_request in others:
+            secondary_id = secondary_request
+        elif secondary_id not in others:
+            secondary_id = next(iter(others), None)
+
+        def measure(person_id, left_pose, right_pose, protocol_joints, panel_joints):
+            return measure_frame(
+                selected_joints=protocol_joints, readout_joints=panel_joints,
+                triangulator=measurement_tri,
+                points_left=None if left_pose is None else left_pose.points,
+                points_right=None if right_pose is None else right_pose.points,
+                conf_left=None if left_pose is None else left_pose.confidence,
+                conf_right=None if right_pose is None else right_pose.confidence,
+                kp_conf=kp_conf, qcfg=qcfg, speed_gate=speed_gate, smoother=smoother, t_s=t_filter_s,
+                frame_index=frame_id, wall_timestamp_ns=wall_timestamp_ns, pair_timing=timing,
+                calib_path=calib_path, person_id=person_id)
+
+        primary = tracked.people.get(primary_id)
+        left_pose = primary.left if primary else None
+        right_pose = primary.right if primary else None
+        # Retain per-joint rejection diagnostics in a purely single-person scene.
+        if primary_id is None and not tracked.known_ids and len(left_people) == len(right_people) == 1:
+            left_pose, right_pose = left_people[0], right_people[0]
         measured_joints = list(dict.fromkeys([*display_joints, *(recording_joints if recorder.active else [])]))
-        frame, all_accepted, all_verdicts, geometries = measure_frame(
-            selected_joints=selected_joints, readout_joints=measured_joints,
-            triangulator=measurement_tri, points_left=pose_l[0], points_right=pose_r[0],
-            conf_left=pose_l[1], conf_right=pose_r[1], kp_conf=kp_conf, qcfg=qcfg,
-            speed_gate=speed_gate, smoother=smoother, t_s=t_filter_s,
-            frame_index=frame_id, wall_timestamp_ns=wall_timestamp_ns,
-            pair_timing=timing, calib_path=calib_path)
-        row_inputs = (all_accepted, all_verdicts, geometries, measurement_registration)
-        rows = make_readout(display_joints, *row_inputs)
+        frame, *measurements = measure(primary_id, left_pose, right_pose, selected_joints, measured_joints)
+        rows = make_readout(display_joints, *measurements, measurement_registration)
+        panels = []
+        if primary_id is not None:
+            panels.append(PersonReadout(primary_id, primary is not None, rows))
+        if display.native and secondary_id is not None:
+            secondary = tracked.people.get(secondary_id)
+            if secondary is None:
+                secondary_rows = make_readout(display_joints, {}, {}, {}, measurement_registration)
+            else:
+                _, *second_measurements = measure(secondary_id, secondary.left, secondary.right, (), display_joints)
+                secondary_rows = make_readout(display_joints, *second_measurements, measurement_registration)
+            panels.append(PersonReadout(secondary_id, secondary is not None, secondary_rows))
+
         publisher.publish(to_v1_message(frame))
         if recorder.active:
-            recorder.sample(frame, make_readout(recording_joints, *row_inputs))
+            recorder.sample(frame, make_readout(recording_joints, *measurements, measurement_registration))
         if diagnostics_enabled and frame_id % diag_every == 0:
             print(format_diagnostic_summary(frame_id, frame.diagnostics))
-        return frame, rows, pose_l, pose_r, images
+        if draw_overlay and estimator is not None:
+            images = res_l.plot(), res_r.plot()
+            annotate_people(images, tracked.people)
+        return (frame, rows, left_pose, right_pose, len(left_people), len(right_people),
+                images, panels, tuple(others), len(tracked.people))
 
     prev_loop_ns = None
     loop_ema_ms = None
@@ -653,6 +692,9 @@ def _run(args, cfg, resources, display):
                 current_modes = update_camera_context()
                 settings_warnings, settings_mismatch = _camera_mode_issues(calib_path, current_modes)
             sizes = (active_size, (fr.shape[1], fr.shape[0]))
+            if calib_path is not None and sizes[0] == sizes[1] and registration_size != active_size:
+                registration, world_warnings = restore_coordinates(active_size)
+                registration_size = active_size
             mismatch = list(settings_mismatch)
             if sizes[0] != sizes[1] or (triangulator is not None and triangulator.image_size is not None
                     and any(size != triangulator.image_size for size in sizes)):
@@ -664,6 +706,7 @@ def _run(args, cfg, resources, display):
                 print("[calibration] metric output disabled:", "; ".join(mismatch))
                 smoother.reset()
                 speed_gate.reset()
+                people.reset()
             previous_incompatible = incompatible
             measurement_tri = None if incompatible else triangulator
             measurement_registration = None if incompatible else registration
@@ -749,6 +792,8 @@ def _run(args, cfg, resources, display):
                             s.update(activate_calibration(args.config, candidate_path))
                             triangulator, calib_path = candidate_tri, candidate_path
                             registration, active_artifact_sha = candidate_reg, candidate_sha
+                            registration_size = active_size
+                            people.reset()
                             world_warnings = warnings
                             settings_warnings, settings_mismatch = device_warnings, device_mismatches
                             smoother.reset()
@@ -818,11 +863,11 @@ def _run(args, cfg, resources, display):
             if preview_rectified and not focus:
                 def preview_transform(images):
                     return show_rectified(images, measurement_tri, (calib_path, 'live'))
-            frame, readout_rows, pose_l, pose_r, display_images = work_with_preview(
-                lambda: process_tracking(frame_index, fl, fr, pair_timing, draw_overlay),
+            secondary_request = getattr(display, 'requested_secondary', None)
+            (frame, readout_rows, pose_l, pose_r, count_l, count_r,
+             display_images, person_panels, other_ids, matched_count) = work_with_preview(
+                lambda: process_tracking(frame_index, fl, fr, pair_timing, draw_overlay, secondary_request),
                 draw=live_raw, transform=preview_transform)
-            pts_l, cf_l, chosen_l, count_l = pose_l
-            pts_r, cf_r, chosen_r, count_r = pose_r
             joints = frame.joints
             verdicts = frame.diagnostics.joints
             rejected = frame.frame_quality["rejected"]
@@ -912,6 +957,7 @@ def _run(args, cfg, resources, display):
                     f'计算设备 {device}｜有效 {len(joints)}/{len(verdicts)}｜拒绝 {rej_total}',
                     f'双目 RMS {rms} px｜极线误差 {epi_txt}｜重投影误差 {rep_txt}',
                     f'主机抓取时差 {skew_txt}',
+                    f'人体识别 左 {count_l} / 右 {count_r} · 已配对 {matched_count}',
                 ]
                 if smoother.median_window_s:
                     details.append(f'平滑窗口 {smoother.median_window_s:g} 秒 · 中位数')
@@ -923,7 +969,9 @@ def _run(args, cfg, resources, display):
                     annotated=annotated_preview, recording_ready=pending_recording_path is not None and not recorder.active,
                     validation_ready=validation_path is not None,
                     warnings=alarms+world_warnings, calibration_file=calib_path,
-                    model=getattr(triangulator, 'camera_model', None)))
+                    model=getattr(triangulator, 'camera_model', None),
+                    people=person_panels, other_ids=other_ids, matched_count=matched_count,
+                    detected_count=max(count_l, count_r)))
             else:
                 overlay_status(canvas, menu_lines)
                 canvas = append_readout(canvas, readout_rows, measurement_registration, recorder.status(), world_warnings=world_warnings)
@@ -970,7 +1018,7 @@ def _run(args, cfg, resources, display):
                             archive_calibration(name)
                     except (OSError, ValueError) as error:
                         display.notify(f'保存标定失败：{error}')
-                elif calib_path is None or active_artifact_sha is None:
+                elif calib_path is None:
                     display.notify('尚未加载有效双目标定；请先加载或通过 C → R 创建 NPZ。')
                 elif not display.native:
                     display.notify('OpenCV 兼容界面不支持文件选择窗口；请使用新版桌面界面另存 NPZ。')
@@ -984,8 +1032,7 @@ def _run(args, cfg, resources, display):
                                 display.notify('取消覆盖；原 NPZ 和目标文件均保持不变。')
                             else:
                                 saved=export_calibration_npz(
-                                    calib_path, target, expected_sha256=active_artifact_sha,
-                                    overwrite=replace_existing)
+                                    calib_path, target, overwrite=replace_existing)
                                 display.notify(f'已另存完整 NPZ：{saved}；当前使用的标定未改变。')
                                 print(f'[calibration] EXPORTED NPZ: {saved}; active remains {calib_path}')
                     except Exception as error:
@@ -1024,6 +1071,8 @@ def _run(args, cfg, resources, display):
                                 calib_path = candidate_path
                                 triangulator = candidate_tri
                                 registration = candidate_reg
+                                registration_size = active_size
+                                people.reset()
                                 world_warnings = list(warnings)
                                 settings_warnings, settings_mismatch = device_warnings, device_mismatches
                                 active_artifact_sha = candidate_sha
@@ -1134,6 +1183,7 @@ def _run(args, cfg, resources, display):
                             triangulator = StereoTriangulator(new_path)
                             s.update(load_config(args.config)["stereo"])
                             registration, world_warnings = load_readout_registration(new_path, active_size)
+                            registration_size = active_size
                             smoother.reset()
                             speed_gate.reset()
                             display.notify(f'坐标系已保存 · {registration["name"] if registration else "—"} · {new_path}。下次启动自动恢复。')
@@ -1167,7 +1217,9 @@ def _run(args, cfg, resources, display):
                             "actual_image_size_right": [fr.shape[1], fr.shape[0]],
                             "timing_note": "host timing only; not sensor exposure timestamps",
                             "quality": dict(qcfg), "filtering": {**scfg, **frame.filtering},
-                            "selected_joints": list(recording_joints), "pose": dict(p)})
+                            "selected_joints": list(recording_joints), "pose": dict(p),
+                            "person_id_at_start": primary_id})
+                        recording_person_id = primary_id
                         print(f"[recording] STARTED at {cfg['recording']['sample_rate_hz']:g}Hz (export sampling) -> {path}")
                     except Exception as e:
                         display.notify(f'录制启动失败：{e}')
@@ -1197,15 +1249,15 @@ def _run(args, cfg, resources, display):
                 try:
                     snap_left = SnapshotPose(
                         detections=int(count_l),
-                        chosen_person_index=chosen_l,
-                        keypoints=pts_l,
-                        confidence=cf_l,
+                        chosen_person_index=None if pose_l is None else pose_l.index,
+                        keypoints=None if pose_l is None else pose_l.points,
+                        confidence=None if pose_l is None else pose_l.confidence,
                     )
                     snap_right = SnapshotPose(
                         detections=int(count_r),
-                        chosen_person_index=chosen_r,
-                        keypoints=pts_r,
-                        confidence=cf_r,
+                        chosen_person_index=None if pose_r is None else pose_r.index,
+                        keypoints=None if pose_r is None else pose_r.points,
+                        confidence=None if pose_r is None else pose_r.confidence,
                     )
                     snap_dir = work_with_preview(lambda: save_snapshot(
                         runtime_root=workspace.cache,

@@ -151,6 +151,8 @@ class CameraPage:
                         if self.desktop.closed or self.action == 'rescan':
                             break
                         images = self._wait(worker.submit(_preview, probe.handles, indexes, mode, swap))
+                        if self.desktop.closed or self.action == 'rescan':
+                            break
                         if selected != self._selected():
                             self.action = None
                             continue
